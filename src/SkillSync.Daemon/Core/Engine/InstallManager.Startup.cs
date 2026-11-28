@@ -83,13 +83,12 @@ public sealed partial class InstallManager
             }
 
             var workDir = Path.GetDirectoryName(targetExecutablePath) ?? "";
-            var oldIconPath = Path.Combine(workDir, "skillhub.ico");
-            if (File.Exists(oldIconPath))
+            foreach (var staleIcon in new[] { "skillhub.ico", "skillhub-v2.ico" })
             {
-                try { File.Delete(oldIconPath); } catch { }
+                try { File.Delete(Path.Combine(workDir, staleIcon)); } catch { }
             }
 
-            var iconPath = Path.Combine(workDir, "skillhub-v2.ico");
+            var iconPath = Path.Combine(workDir, "skillhub-v3.ico" /* SkillHubBrand.IconFileName (Desktop is not part of SkillHub.Core) */);
             var iconLocation = File.Exists(iconPath) ? $"{iconPath},0" : $"{targetExecutablePath},0";
 
             foreach (var lnkPath in shortcutPaths)
@@ -120,6 +119,52 @@ public sealed partial class InstallManager
         catch
         {
         }
+    }
+
+    /// <summary>
+    /// Points existing SkillHub.lnk shortcuts in <paramref name="directories"/> that launch <paramref name="executablePath"/>
+    /// at the icon file shipped next to it. Shortcuts made by older builds (or by <c>SkillHub.exe install</c>) keep the path
+    /// of an icon the installer has since removed, which Windows would show as a blank icon. Nothing is created or deleted.
+    /// Returns how many shortcuts were updated.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    public static int RepointShortcutIcons(string executablePath, IEnumerable<string> directories)
+    {
+        var updated = 0;
+        try
+        {
+            var workDir = Path.GetDirectoryName(executablePath) ?? "";
+            var iconPath = Path.Combine(workDir, "skillhub-v3.ico" /* SkillHubBrand.IconFileName (Desktop is not part of SkillHub.Core) */);
+            var iconLocation = File.Exists(iconPath) ? $"{iconPath},0" : $"{executablePath},0";
+            var shellType = Type.GetTypeFromProgID("WScript.Shell");
+            if (shellType is null) return 0;
+            dynamic shell = Activator.CreateInstance(shellType)!;
+            foreach (var directory in directories)
+            {
+                var lnkPath = string.IsNullOrEmpty(directory) ? "" : Path.Combine(directory, "SkillHub.lnk");
+                if (!File.Exists(lnkPath)) continue;
+                try
+                {
+                    dynamic shortcut = shell.CreateShortcut(lnkPath);
+                    string target = shortcut.TargetPath;
+                    string current = shortcut.IconLocation;
+                    if (!string.Equals(Path.GetFullPath(target), Path.GetFullPath(executablePath), StringComparison.OrdinalIgnoreCase)) continue;
+                    if (string.Equals(current, iconLocation, StringComparison.OrdinalIgnoreCase)) continue;
+                    shortcut.IconLocation = iconLocation;
+                    shortcut.Save();
+                    updated++;
+                }
+                catch
+                {
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        if (updated > 0) FlushWindowsIconCache();
+        return updated;
     }
 
     [SupportedOSPlatform("windows")]

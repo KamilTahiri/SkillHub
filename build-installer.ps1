@@ -36,7 +36,7 @@ $setup = Join-Path $output 'SkillHub-Setup.exe'
 try {
     dotnet publish $project -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o $stage --nologo
     if ($LASTEXITCODE -ne 0) { throw "SkillHub publish failed ($LASTEXITCODE)." }
-    Copy-Item -LiteralPath (Join-Path $projectRoot 'skillhub-v2.ico') -Destination $stage
+    Copy-Item -LiteralPath (Join-Path $projectRoot 'skillhub-v3.ico') -Destination $stage
     $sourceWeb = Join-Path $projectRoot 'wwwroot'
     $publishedWeb = Join-Path $stage 'wwwroot'
     $files = @(Get-ChildItem -LiteralPath $sourceWeb -File -Recurse)

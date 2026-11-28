@@ -38,25 +38,36 @@ MinVersion=10.0.17763
 OutputDir={#Output}
 OutputBaseFilename=SkillHub-Setup
 UninstallDisplayIcon={app}\SkillHub.exe
-SetupIconFile={#Payload}\skillhub-v2.ico
+SetupIconFile={#Payload}\skillhub-v3.ico
 Compression=lzma2/fast
 SolidCompression=yes
 CloseApplications=yes
 CloseApplicationsFilter=SkillHub.exe
 RestartApplications=no
+; Tell Explorer that icons changed (SHCNE_ASSOCCHANGED) once setup finishes.
+ChangesAssociations=yes
 #ifdef ReleaseSigning
 SignTool=skillhub
 SignedUninstaller=yes
 #endif
+
+[InstallDelete]
+; Icons of earlier brand marks. The icon file is renamed whenever the mark changes so the Start menu
+; shortcut gets a new path that Explorer's icon cache has never seen.
+Type: files; Name: "{app}\skillhub.ico"
+Type: files; Name: "{app}\skillhub-v2.ico"
 
 [Files]
 Source: "{#Payload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 #ifndef TestPackage
 [Icons]
-Name: "{group}\SkillHub"; Filename: "{app}\SkillHub.exe"; WorkingDir: "{app}"; IconFilename: "{app}\skillhub-v2.ico"
+Name: "{group}\SkillHub"; Filename: "{app}\SkillHub.exe"; WorkingDir: "{app}"; IconFilename: "{app}\skillhub-v3.ico"
 
 [Run]
+; Refresh Explorer's icon cache so the taskbar, Start menu and pinned shortcuts drop an older SkillHub icon.
+; It also runs for silent installs (install.ps1 and the in-app updater).
+Filename: "{sys}\ie4uinit.exe"; Parameters: "-show"; Flags: runhidden skipifdoesntexist; StatusMsg: "Refreshing Windows icons..."
 Filename: "{app}\SkillHub.exe"; Description: "Open SkillHub"; Flags: nowait postinstall skipifsilent
 
 #endif

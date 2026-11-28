@@ -95,23 +95,54 @@ public sealed class SkillAppearanceAndBrandTests : IDisposable
         Assert.Contains("class=\"brand-logo\" src=\"/img/skillhub-logo.svg\"", index);
         Assert.DoesNotContain("brand-mark", index);
         Assert.Contains("docs/brand/skillhub-logo.svg", File.ReadAllText(Path.Combine(repository, "README.md")));
-        Assert.Contains(@"SetupIconFile={#Payload}\skillhub-v2.ico", File.ReadAllText(Path.Combine(repository, "installer", "SkillHub.iss")));
-        Assert.Contains("<ApplicationIcon Condition=\"Exists('skillhub-v2.ico')\">skillhub-v2.ico</ApplicationIcon>",
+        var setup = File.ReadAllText(Path.Combine(repository, "installer", "SkillHub.iss"));
+        Assert.Contains($@"SetupIconFile={{#Payload}}\{SkillHubBrand.IconFileName}", setup);
+        Assert.Contains($@"IconFilename: ""{{app}}\{SkillHubBrand.IconFileName}""", setup);
+        Assert.Contains($"<ApplicationIcon Condition=\"Exists('{SkillHubBrand.IconFileName}')\">{SkillHubBrand.IconFileName}</ApplicationIcon>",
             File.ReadAllText(Path.Combine(daemon, "SkillSync.Daemon.csproj")));
+        Assert.Contains($"'{SkillHubBrand.IconFileName}'", File.ReadAllText(Path.Combine(repository, "build-installer.ps1")));
+        Assert.False(File.Exists(Path.Combine(daemon, "skillhub-v2.ico")), "the previous icon must not stay checked in");
 
-        // The checked-in .ico holds the hub mark at 16-256 px: a white hub in the middle of the gradient tile.
-        var frames = IconFrames(File.ReadAllBytes(Path.Combine(daemon, "skillhub-v2.ico")));
+        // The checked-in .ico holds the modular grid at 16-256 px: three white modules and a teal one on the ink tile.
+        var frames = IconFrames(File.ReadAllBytes(Path.Combine(daemon, SkillHubBrand.IconFileName)));
         Assert.Equal([16, 32, 48, 64, 256], frames.Keys.Order().ToArray());
         using var large = new Bitmap(new MemoryStream(frames[256]));
-        AssertWhite(large.GetPixel(128, 128));
-        var (nodeX, nodeY) = SkillHubBrand.Node(0);
-        AssertWhite(large.GetPixel((int)(nodeX * 4), (int)(nodeY * 4)));
-        var tile = large.GetPixel(30, 128);
-        Assert.True(tile.A == 255 && tile.B > tile.G + 60, "the tile should be indigo/violet, was " + tile);
+        AssertWhite(large.GetPixel(84, 84));
+        AssertWhite(large.GetPixel(172, 84));
+        AssertWhite(large.GetPixel(84, 172));
+        AssertTeal(large.GetPixel(184, 184));
+        AssertInk(large.GetPixel(128, 128));
         Assert.Equal(0, large.GetPixel(0, 0).A);
+
+        // At 16 px the gap between the modules stays a whole ink pixel instead of blurring away.
+        using var small = new Bitmap(new MemoryStream(frames[16]));
+        AssertInk(small.GetPixel(8, 5));
+        AssertWhite(small.GetPixel(5, 5));
+        AssertTeal(small.GetPixel(11, 11));
+
         using var rendered = SkillHubIconRenderer.RenderHubBitmap(256);
-        AssertWhite(rendered.GetPixel(128, 128));
+        AssertInk(rendered.GetPixel(128, 128));
+        AssertTeal(rendered.GetPixel(184, 184));
     }
+
+    [Fact]
+    public void TheTrayGlyphHasNoTileAndFollowsTheTaskbarTheme()
+    {
+        using var dark = SkillHubIconRenderer.RenderGlyphBitmap(64, darkSurface: true);
+        using var light = SkillHubIconRenderer.RenderGlyphBitmap(64, darkSurface: false);
+        Assert.Equal(0, dark.GetPixel(32, 32).A);
+        Assert.Equal(0, dark.GetPixel(2, 2).A);
+        AssertWhite(dark.GetPixel(18, 18));
+        AssertTeal(dark.GetPixel(48, 48));
+        var ink = light.GetPixel(18, 18);
+        Assert.True(ink.A == 255 && ink.R < 40 && ink.G < 40, "the glyph should be ink on a light taskbar, was " + ink);
+        var teal = light.GetPixel(48, 48);
+        Assert.True(teal.A == 255 && teal.G > teal.R + 80, "the accent should stay teal on a light taskbar, was " + teal);
+    }
+
+    private static void AssertTeal(Color color) => Assert.True(color.A > 240 && color.G > 180 && color.B > 160 && color.R < 90, "expected teal, was " + color);
+
+    private static void AssertInk(Color color) => Assert.True(color.A > 240 && color.R < 40 && color.G < 40 && color.B < 60, "expected the ink tile, was " + color);
 
     private static void AssertWhite(Color color) => Assert.True(color.R > 240 && color.G > 240 && color.B > 240 && color.A > 240, "expected white, was " + color);
 

@@ -10,7 +10,7 @@
     <AssemblyName>SkillHub</AssemblyName>
     <Product>SkillHub</Product>
     <Description>SkillHub — Local AI Skill Hub, Transpiler &amp; MCP Server</Description>
-    <ApplicationIcon Condition="Exists('skillhub-v2.ico')">skillhub-v2.ico</ApplicationIcon>
+    <ApplicationIcon Condition="Exists('skillhub-v3.ico')">skillhub-v3.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>

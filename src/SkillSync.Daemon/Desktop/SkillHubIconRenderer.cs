@@ -2,6 +2,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+using System.Windows.Forms;
 
 namespace SkillSync.Daemon.Desktop;
 
@@ -10,7 +11,7 @@ public static class SkillHubIconRenderer
     private static readonly int[] StandardIconSizes = [16, 32, 48, 64, 256];
 
     /// <summary>
-    /// Creates a multi-resolution native Windows Icon containing the SkillHub hub mark.
+    /// Creates a multi-resolution native Windows Icon containing the SkillHub modular-grid mark.
     /// </summary>
     public static Icon CreateAppIcon(int preferredSize = 64)
     {
@@ -28,7 +29,7 @@ public static class SkillHubIconRenderer
     }
 
     /// <summary>
-    /// Renders the SkillHub hub mark at the requested pixel size and returns a native Windows Icon.
+    /// Renders the SkillHub mark at the requested pixel size and returns a native Windows Icon.
     /// </summary>
     public static Icon CreateHubIcon(int size = 64)
     {
@@ -67,12 +68,14 @@ public static class SkillHubIconRenderer
         }
     }
 
-    private static void WriteMultiResolutionIcoToStream(Stream output)
+    private static void WriteMultiResolutionIcoToStream(Stream output) => WriteIco(output, StandardIconSizes, RenderHubBitmap);
+
+    private static void WriteIco(Stream output, int[] sizes, Func<int, Bitmap> render)
     {
-        var frames = new List<(int Size, byte[] PngBytes)>(StandardIconSizes.Length);
-        foreach (var sz in StandardIconSizes)
+        var frames = new List<(int Size, byte[] PngBytes)>(sizes.Length);
+        foreach (var sz in sizes)
         {
-            using var bmp = RenderHubBitmap(sz);
+            using var bmp = render(sz);
             using var pngStream = new MemoryStream();
             bmp.Save(pngStream, ImageFormat.Png);
             frames.Add((sz, pngStream.ToArray()));
@@ -108,52 +111,110 @@ public static class SkillHubIconRenderer
     /// <summary>Draws <see cref="SkillHubBrand"/> (the same geometry as <c>skillhub-logo.svg</c>) at the requested pixel size.</summary>
     public static Bitmap RenderHubBitmap(int size)
     {
+        var bmp = NewCanvas(size, out var g);
+        using (g)
+        {
+            var scale = size / SkillHubBrand.ViewBox;
+            var inset = Snap(SkillHubBrand.TileInset * scale, size);
+            var rect = new RectangleF(inset, inset, size - inset * 2, size - inset * 2);
+            using (var path = CreateRoundedRectPath(rect, SkillHubBrand.TileRadius * scale))
+            using (var tile = new SolidBrush(ColorTranslator.FromHtml(SkillHubBrand.TileColor)))
+            {
+                g.FillPath(tile, path);
+            }
+
+            var edgeWidth = SkillHubBrand.EdgeStroke * scale;
+            var edgeRect = RectangleF.Inflate(rect, -edgeWidth / 2, -edgeWidth / 2);
+            using (var edgePath = CreateRoundedRectPath(edgeRect, (SkillHubBrand.TileRadius - SkillHubBrand.EdgeStroke / 2) * scale))
+            using (var edge = new Pen(Color.FromArgb((int)MathF.Round(255 * SkillHubBrand.EdgeOpacity), 255, 255, 255), edgeWidth))
+            {
+                g.DrawPath(edge, edgePath);
+            }
+
+            DrawModules(g, size, scale, 1f, ColorTranslator.FromHtml(SkillHubBrand.GlyphColor), ColorTranslator.FromHtml(SkillHubBrand.AccentColor));
+        }
+        return bmp;
+    }
+
+    /// <summary>
+    /// Draws the glyph-only variant (the modules without the tile) in the colours for a light or dark surface. The tray
+    /// uses it, so the mark sits on the taskbar like the other notification-area icons.
+    /// </summary>
+    public static Bitmap RenderGlyphBitmap(int size, bool darkSurface)
+    {
+        var (main, accent) = darkSurface ? SkillHubBrand.GlyphOnDark : SkillHubBrand.GlyphOnLight;
+        var bmp = NewCanvas(size, out var g);
+        using (g)
+        {
+            DrawModules(g, size, size / SkillHubBrand.ViewBox, SkillHubBrand.GlyphScale, ColorTranslator.FromHtml(main), ColorTranslator.FromHtml(accent));
+        }
+        return bmp;
+    }
+
+    /// <summary>The tray icon: the glyph-only mark for the current taskbar theme, at the size Windows asks for.</summary>
+    public static Icon CreateTrayIcon(bool darkTaskbar)
+    {
+        var size = Math.Max(16, SystemInformation.SmallIconSize.Width);
+        try
+        {
+            using var ms = new MemoryStream();
+            WriteIco(ms, [16, 20, 24, 32, 48], frame => RenderGlyphBitmap(frame, darkTaskbar));
+            ms.Position = 0;
+            return new Icon(ms, new Size(size, size));
+        }
+        catch
+        {
+            return CreateHubIcon(size);
+        }
+    }
+
+    /// <summary>Whether the Windows taskbar uses the dark theme (Settings > Personalization > Colors > Windows mode).</summary>
+    public static bool IsTaskbarDark()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+            return key?.GetValue("SystemUsesLightTheme") is not int light || light == 0;
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    private static Bitmap NewCanvas(int size, out Graphics g)
+    {
         var bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb);
-        using var g = Graphics.FromImage(bmp);
+        g = Graphics.FromImage(bmp);
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
         g.Clear(Color.Transparent);
-
-        var scale = size / SkillHubBrand.ViewBox;
-        float S(float value) => value * scale;
-        var inset = S(SkillHubBrand.TileInset);
-        var rect = new RectangleF(inset, inset, size - inset * 2, size - inset * 2);
-
-        using (var path = CreateRoundedRectPath(rect, S(SkillHubBrand.TileRadius)))
-        using (var tile = new LinearGradientBrush(rect, ColorTranslator.FromHtml(SkillHubBrand.GradientStart),
-            ColorTranslator.FromHtml(SkillHubBrand.GradientEnd), LinearGradientMode.ForwardDiagonal))
-        {
-            g.FillPath(tile, path);
-        }
-
-        var center = S(SkillHubBrand.Center);
-        var orbit = S(SkillHubBrand.OrbitRadius);
-        using (var ring = new Pen(Color.FromArgb((int)MathF.Round(255 * SkillHubBrand.OrbitOpacity), 255, 255, 255), S(SkillHubBrand.OrbitStroke)))
-        {
-            g.DrawEllipse(ring, center - orbit, center - orbit, orbit * 2, orbit * 2);
-        }
-
-        using var white = new SolidBrush(Color.White);
-        using (var spoke = new Pen(Color.White, S(SkillHubBrand.SpokeStroke)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
-        {
-            for (var index = 0; index < SkillHubBrand.NodeAngles.Length; index++)
-            {
-                var (x, y) = SkillHubBrand.Node(index);
-                g.DrawLine(spoke, center, center, S(x), S(y));
-            }
-        }
-
-        void Dot(float x, float y, float radius) => g.FillEllipse(white, S(x - radius), S(y - radius), S(radius * 2), S(radius * 2));
-        Dot(SkillHubBrand.Center, SkillHubBrand.Center, SkillHubBrand.HubRadius);
-        for (var index = 0; index < SkillHubBrand.NodeAngles.Length; index++)
-        {
-            var (x, y) = SkillHubBrand.Node(index);
-            Dot(x, y, SkillHubBrand.NodeRadius);
-        }
-
         return bmp;
     }
+
+    private static void DrawModules(Graphics g, int size, float scale, float glyphScale, Color main, Color accent)
+    {
+        using var mainBrush = new SolidBrush(main);
+        using var accentBrush = new SolidBrush(accent);
+        var center = SkillHubBrand.ViewBox / 2;
+        foreach (var (x, y, isAccent) in SkillHubBrand.Modules)
+        {
+            float Map(float value) => Snap((center + (value - center) * glyphScale) * scale, size);
+            var left = Map(x);
+            var top = Map(y);
+            var right = Map(x + SkillHubBrand.ModuleSize);
+            var bottom = Map(y + SkillHubBrand.ModuleSize);
+            using var path = CreateRoundedRectPath(RectangleF.FromLTRB(left, top, right, bottom), SkillHubBrand.ModuleRadius * glyphScale * scale);
+            g.FillPath(isAccent ? accentBrush : mainBrush, path);
+        }
+    }
+
+    /// <summary>
+    /// Small icons snap module edges to whole pixels so the 1 px gaps between modules stay sharp at 16-48 px instead of
+    /// blurring into one grey square. Large frames keep the exact geometry.
+    /// </summary>
+    private static float Snap(float value, int size) => size <= 48 ? MathF.Floor(value + 0.5f) : value;
 
     private static GraphicsPath CreateRoundedRectPath(RectangleF rect, float radius)
     {

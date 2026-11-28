@@ -171,6 +171,40 @@ public sealed class InstallManagerTests : IDisposable
     }
 
     [Fact]
+    public void RepointShortcutIcons_UpdatesOnlySkillHubShortcutsForThisExecutable()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var app = Path.Combine(_tempHome, "app");
+        var other = Path.Combine(_tempHome, "other");
+        var desktop = Path.Combine(_tempHome, "desktop");
+        var programs = Path.Combine(_tempHome, "programs");
+        foreach (var directory in new[] { app, other, desktop, programs }) Directory.CreateDirectory(directory);
+        var exe = Path.Combine(app, "SkillHub.exe");
+        File.WriteAllBytes(exe, []);
+        File.WriteAllBytes(Path.Combine(app, "skillhub-v3.ico"), []);
+        File.WriteAllBytes(Path.Combine(other, "SkillHub.exe"), []);
+
+        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")!)!;
+        void Shortcut(string directory, string target, string icon)
+        {
+            dynamic shortcut = shell.CreateShortcut(Path.Combine(directory, "SkillHub.lnk"));
+            shortcut.TargetPath = target;
+            shortcut.IconLocation = icon;
+            shortcut.Save();
+        }
+        string Icon(string directory) => shell.CreateShortcut(Path.Combine(directory, "SkillHub.lnk")).IconLocation;
+
+        // A legacy shortcut naming the removed icon, and a shortcut to a different SkillHub copy that must stay as it is.
+        Shortcut(desktop, exe, Path.Combine(app, "skillhub-v2.ico") + ",0");
+        Shortcut(programs, Path.Combine(other, "SkillHub.exe"), Path.Combine(other, "skillhub-v2.ico") + ",0");
+
+        Assert.Equal(1, InstallManager.RepointShortcutIcons(exe, [desktop, programs, Path.Combine(_tempHome, "missing")]));
+        Assert.Equal(Path.Combine(app, "skillhub-v3.ico") + ",0", Icon(desktop), ignoreCase: true);
+        Assert.Equal(Path.Combine(other, "skillhub-v2.ico") + ",0", Icon(programs), ignoreCase: true);
+        Assert.Equal(0, InstallManager.RepointShortcutIcons(exe, [desktop]));
+    }
+
+    [Fact]
     public void GenerateStartupConfigs_ProducesValidMacPlistAndLinuxSystemdUnit()
     {
         var manager = new InstallManager(_tempHome, _tempAppData);

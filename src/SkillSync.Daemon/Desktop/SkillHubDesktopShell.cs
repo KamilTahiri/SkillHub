@@ -89,6 +89,8 @@ public sealed class SkillHubMainForm : Form
     private readonly Icon _appIcon;
     private readonly Icon _smallIcon;
     private readonly NotifyIcon _trayIcon;
+    private Icon _trayGlyph;
+    private bool _trayDark;
     private WebView2 _webView;
     private Task? _webViewInitTask;
     private bool _allowExit;
@@ -163,9 +165,12 @@ public sealed class SkillHubMainForm : Form
         var quitItem = new ToolStripMenuItem("Quit SkillHub", null, (_, _) => Quit());
         _trayMenu.Items.AddRange([openItem, syncNowItem, new ToolStripSeparator(), quitItem]);
 
+        // The tray shows the glyph-only mark in the taskbar theme's colours, like other notification-area icons.
+        _trayDark = SkillHubIconRenderer.IsTaskbarDark();
+        _trayGlyph = SkillHubIconRenderer.CreateTrayIcon(_trayDark);
         _trayIcon = new NotifyIcon
         {
-            Icon = _appIcon,
+            Icon = _trayGlyph,
             Text = "SkillHub",
             Visible = true,
             ContextMenuStrip = _trayMenu
@@ -179,6 +184,7 @@ public sealed class SkillHubMainForm : Form
             }
         };
         _trayIcon.DoubleClick += (_, _) => ShowAndActivateWindow();
+        Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
 
         _webView = NewWebView();
         _recoveryMessage = new Label { AutoSize = true, MaximumSize = new Size(410, 0) };
@@ -581,11 +587,31 @@ public sealed class SkillHubMainForm : Form
         Close();
     }
 
+    /// <summary>Repaints the tray glyph when the taskbar switches between light and dark.</summary>
+    private void OnUserPreferenceChanged(object? sender, Microsoft.Win32.UserPreferenceChangedEventArgs e)
+    {
+        if (e.Category != Microsoft.Win32.UserPreferenceCategory.General || IsDisposed) return;
+        var dark = SkillHubIconRenderer.IsTaskbarDark();
+        if (dark == _trayDark) return;
+        void Apply()
+        {
+            if (IsDisposed) return;
+            _trayDark = dark;
+            var previous = _trayGlyph;
+            _trayGlyph = SkillHubIconRenderer.CreateTrayIcon(dark);
+            _trayIcon.Icon = _trayGlyph;
+            previous.Dispose();
+        }
+        if (InvokeRequired) BeginInvoke(Apply); else Apply();
+    }
+
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
+            Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
             _trayIcon?.Dispose();
+            _trayGlyph?.Dispose();
             _trayMenu?.Dispose();
             _smallIcon?.Dispose();
             _appIcon?.Dispose();

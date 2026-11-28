@@ -28,7 +28,7 @@ public static class Program
         {
             var repository = Path.GetFullPath(args[1]);
             var daemon = Path.Combine(repository, "src", "SkillSync.Daemon");
-            SkillHubIconRenderer.SaveIconFile(Path.Combine(daemon, "skillhub-v2.ico"));
+            SkillHubIconRenderer.SaveIconFile(Path.Combine(daemon, SkillHubBrand.IconFileName));
             foreach (var svg in new[] { Path.Combine(daemon, "wwwroot", "img", "skillhub-logo.svg"), Path.Combine(repository, "docs", "brand", "skillhub-logo.svg") })
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(svg)!);
@@ -146,12 +146,11 @@ public static class Program
         // Save custom SkillHub .ico next to the executable for Desktop & Start Menu shortcuts
         if (!string.IsNullOrEmpty(exeDir) && Directory.Exists(exeDir))
         {
-            var oldIco = Path.Combine(exeDir, "skillhub.ico");
-            if (File.Exists(oldIco))
+            foreach (var oldIco in new[] { "skillhub.ico", "skillhub-v2.ico" })
             {
-                try { File.Delete(oldIco); } catch { }
+                try { File.Delete(Path.Combine(exeDir, oldIco)); } catch { }
             }
-            SkillHubIconRenderer.SaveIconFile(Path.Combine(exeDir, "skillhub-v2.ico"));
+            SkillHubIconRenderer.SaveIconFile(Path.Combine(exeDir, SkillHubBrand.IconFileName));
         }
 
         // 1. Seed bootstrap skill & synchronize canonical store (including ~/.codex/skills)
@@ -299,6 +298,13 @@ public static class Program
             ReportStartupFailure("SkillHub’s web assets are missing. Restore the complete application bundle.", isBackground);
             return 1;
         }
+        // Shortcuts from older builds may still name a removed icon file; point them at the current one.
+        if (OperatingSystem.IsWindows() && customHome is null && Environment.ProcessPath is { } processPath)
+        {
+            _ = Task.Run(() => InstallManager.RepointShortcutIcons(processPath,
+                [Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Environment.GetFolderPath(Environment.SpecialFolder.Programs)]));
+        }
+
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
             Args = args,
