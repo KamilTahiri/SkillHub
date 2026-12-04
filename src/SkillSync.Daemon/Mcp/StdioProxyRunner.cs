@@ -38,18 +38,41 @@ public static class StdioProxyRunner
         }
     }
 
+    // A cold daemon (ASP.NET host, WebView2, first library scan) can need well over 4 s right after login,
+    // when every MCP client starts its servers at once. Clients allow 60 s for initialize, so wait 30 s.
+    internal static readonly TimeSpan StartupBudget = TimeSpan.FromSeconds(30);
+    private const int MaxStartAttempts = 3;
+
     private static async Task<NamedPipeClientStream?> ConnectOrStartAsync(LocalDaemonIdentity identity, int? port, CancellationToken ct)
     {
         var connected = await ProbeAsync(identity, 200, ct).ConfigureAwait(false);
         if (connected is not null) return connected;
-        TryStart(identity, port);
-        for (var attempt = 0; attempt < 12; attempt++)
+        var deadline = Stopwatch.StartNew();
+        var attempts = 1;
+        var daemon = TryStart(identity, port);
+        try
         {
-            connected = await ProbeAsync(identity, 250, ct).ConfigureAwait(false);
-            if (connected is not null) return connected;
-            await Task.Delay(100, ct).ConfigureAwait(false);
+            while (deadline.Elapsed < StartupBudget)
+            {
+                connected = await ProbeAsync(identity, 500, ct).ConfigureAwait(false);
+                if (connected is not null) return connected;
+                // The spawned daemon exits at once when another instance owns the mutex; that one is still
+                // starting, so keep waiting. Only an exit with an error code (a failed start) earns a new attempt.
+                if (daemon is { HasExited: true } && daemon.ExitCode != 0 && attempts < MaxStartAttempts)
+                {
+                    await Console.Error.WriteLineAsync($"SkillHub's daemon exited with code {daemon.ExitCode}; starting it again.").ConfigureAwait(false);
+                    daemon.Dispose();
+                    attempts++;
+                    daemon = TryStart(identity, port);
+                }
+                await Task.Delay(150, ct).ConfigureAwait(false);
+            }
+            return null;
         }
-        return null;
+        finally
+        {
+            daemon?.Dispose();
+        }
     }
 
     internal static async Task<NamedPipeClientStream?> ProbeAsync(LocalDaemonIdentity identity, int timeout, CancellationToken ct)
@@ -78,10 +101,10 @@ public static class StdioProxyRunner
         }
     }
 
-    private static void TryStart(LocalDaemonIdentity identity, int? port)
+    private static Process? TryStart(LocalDaemonIdentity identity, int? port)
     {
         var process = Environment.ProcessPath;
-        if (process is null) return;
+        if (process is null) return null;
         try
         {
             // Windows can inherit the caller's original handles even when the child has redirected streams.
@@ -117,11 +140,18 @@ public static class StdioProxyRunner
                 info.ArgumentList.Add("--port");
                 info.ArgumentList.Add((port ?? 0).ToString(System.Globalization.CultureInfo.InvariantCulture));
             }
-            using var started = Process.Start(info);
+            var started = Process.Start(info);
+            if (started is null) return null;
+            // Nobody reads the daemon's redirected streams; close them so a chatty daemon can never block on a full pipe.
+            started.StandardInput.Close();
+            _ = started.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
+            _ = started.StandardError.BaseStream.CopyToAsync(Stream.Null);
+            return started;
         }
         catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException)
         {
             Console.Error.WriteLine("Could not start SkillHub: " + exception.Message);
+            return null;
         }
     }
 

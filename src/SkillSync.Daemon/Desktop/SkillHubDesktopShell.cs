@@ -23,7 +23,18 @@ public sealed class SkillHubWindowController
         _setThemeCallback = setTheme;
     }
 
-    public void RequestShowWindow() => _showWindowCallback?.Invoke();
+    private int _pendingShow;
+
+    public void RequestShowWindow()
+    {
+        if (_showWindowCallback is { } show) show();
+        else MarkShowPending();
+    }
+
+    /// <summary>The MCP pipe opens before the window exists; a launch request that arrives then is kept until it does.</summary>
+    public void MarkShowPending() => Volatile.Write(ref _pendingShow, 1);
+
+    public bool TakePendingShow() => Interlocked.Exchange(ref _pendingShow, 0) == 1;
     public void RequestQuitApplication() => _quitAppCallback?.Invoke();
     public void RequestSetTheme(bool isDark) => _setThemeCallback?.Invoke(isDark);
 }
@@ -80,6 +91,7 @@ public sealed class SkillHubMainForm : Form
     private readonly string _appUrl;
     private readonly string _desktopSessionToken;
     private readonly bool _startHiddenInTray;
+    private readonly SkillHubWindowController _windowController;
     private readonly SyncEngine _syncEngine;
     private readonly DesktopPreferencesStore _preferences;
     private readonly string _userDataFolder;
@@ -110,6 +122,7 @@ public sealed class SkillHubMainForm : Form
         _appUrl = appUrl.TrimEnd('/');
         _desktopSessionToken = desktopSessionToken;
         _startHiddenInTray = startHiddenInTray;
+        _windowController = windowController;
         _syncEngine = syncEngine;
         _preferences = preferences;
         _userDataFolder = userDataFolder;
@@ -216,7 +229,11 @@ public sealed class SkillHubMainForm : Form
                     {
                         ShowAndActivateWindow();
                     }
+                    return;
                 }
+                windowController.MarkShowPending();
+                // The handle may have been created between the check and the mark: deliver it now in that case.
+                ShowIfPending();
             },
             quitApp: () =>
             {
@@ -244,9 +261,18 @@ public sealed class SkillHubMainForm : Form
         Load += OnFormLoadAsync;
     }
 
+    private void ShowIfPending()
+    {
+        if (IsHandleCreated && _windowController.TakePendingShow())
+        {
+            BeginInvoke(new Action(ShowAndActivateWindow));
+        }
+    }
+
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
+        ShowIfPending();
         if (OperatingSystem.IsWindows())
         {
             try

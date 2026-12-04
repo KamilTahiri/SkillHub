@@ -342,8 +342,9 @@ public static class Program
                 sp.GetRequiredService<ProviderDiscoveryService>(),
                 sp.GetRequiredService<SyncEngine>(),
                 sp.GetRequiredService<ILogger<MultiRootFileWatcher>>()));
-        builder.Services.AddHostedService(sp => sp.GetRequiredService<MultiRootFileWatcher>());
+        // The MCP pipe starts first: hosted services start in order, and AI clients time out while the library scan runs.
         builder.Services.AddHostedService<NamedPipeMcpServer>();
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<MultiRootFileWatcher>());
 
         var access = new LocalHttpAccess(Environment.GetEnvironmentVariable("SKILLHUB_HTTP_MCP_TOKEN"));
         var app = builder.Build();
@@ -426,16 +427,23 @@ public static class Program
 
     private static void TrySignalRunningInstanceToShowWindow(LocalDaemonIdentity identity)
     {
-        try
+        // The running instance may still be starting (an AI client launched it a moment ago), so keep trying for a while.
+        var deadline = System.Diagnostics.Stopwatch.StartNew();
+        while (deadline.Elapsed < StdioProxyRunner.StartupBudget)
         {
-            using var pipe = identity.ConnectStream();
-            pipe.Connect(750);
-            using var writer = new StreamWriter(pipe, new UTF8Encoding(false)) { NewLine = "\n", AutoFlush = true };
-            writer.WriteLine(NamedPipeMcpServer.ShowWindowCommand);
-        }
-        catch (Exception exception) when (exception is IOException or TimeoutException or UnauthorizedAccessException)
-        {
-            // The daemon can be shutting down while a second window is requested.
+            try
+            {
+                using var pipe = identity.ConnectStream();
+                pipe.Connect(750);
+                using var writer = new StreamWriter(pipe, new UTF8Encoding(false)) { NewLine = "\n", AutoFlush = true };
+                writer.WriteLine(NamedPipeMcpServer.ShowWindowCommand);
+                return;
+            }
+            catch (Exception exception) when (exception is IOException or TimeoutException or UnauthorizedAccessException)
+            {
+                // Not listening yet, or shutting down: retry until the budget runs out.
+                Thread.Sleep(200);
+            }
         }
     }
 

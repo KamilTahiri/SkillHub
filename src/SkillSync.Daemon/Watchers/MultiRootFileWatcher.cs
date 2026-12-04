@@ -33,6 +33,8 @@ public sealed class MultiRootFileWatcher : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        // Leave the host's startup path at once: the first scan of a large library must not delay Kestrel or the MCP pipe.
+        await Task.Yield();
         RefreshProviderWatchers();
         await _engine.SynchronizeAllAsync(stoppingToken).ConfigureAwait(false);
         await BootstrapManager.EnsureBootstrapSkillSeededAsync(_engine, stoppingToken).ConfigureAwait(false);
