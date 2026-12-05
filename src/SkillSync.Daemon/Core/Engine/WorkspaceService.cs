@@ -225,7 +225,8 @@ public sealed partial class WorkspaceService : IDisposable
     {
         try { _debounce.Change(Timeout.Infinite, Timeout.Infinite); }
         catch (ObjectDisposedException) { return []; }
-        await RunReprojectionAsync().WaitAsync(ct).ConfigureAwait(false);
+        try { await RunReprojectionAsync().WaitAsync(ct).ConfigureAwait(false); }
+        finally { _focus = null; }
         lock (_report)
         {
             // A slow write can outlast the debounce, so a pass may have started (and finished) during the call itself.
@@ -238,10 +239,35 @@ public sealed partial class WorkspaceService : IDisposable
     /// <summary>Projects rewritten since <see cref="StartReport"/>, returned by <see cref="FlushAsync"/>.</summary>
     private readonly Dictionary<string, WorkspaceStatus> _report = new(StringComparer.Ordinal);
 
-    /// <summary>Starts collecting the projects that background passes rewrite, for the next <see cref="FlushAsync"/>.</summary>
-    public void StartReport()
+    private volatile string? _focus;
+
+    /// <summary>
+    /// Starts collecting the projects that background passes rewrite, for the next <see cref="FlushAsync"/>. Until then,
+    /// passes write the project that contains <paramref name="focus"/> (the folder the AI client works in) first, and in an
+    /// umbrella the subfolder that contains it first, so the agent's own copy is never the one that lags behind.
+    /// </summary>
+    public void StartReport(string? focus = null)
     {
         lock (_report) _report.Clear();
+        _focus = focus;
+    }
+
+    /// <summary>
+    /// The folder of a project that contains <paramref name="focus"/>: for an umbrella the name of the subfolder it lies
+    /// in, otherwise the project folder itself; null when the focus is outside the project.
+    /// </summary>
+    public static string? FocusFolder(string projectPath, bool umbrella, string? focus)
+    {
+        if (string.IsNullOrWhiteSpace(focus)) return null;
+        try
+        {
+            var root = Path.GetFullPath(projectPath).TrimEnd('\\', '/');
+            var full = Path.GetFullPath(focus).TrimEnd('\\', '/');
+            if (string.Equals(root, full, StringComparison.OrdinalIgnoreCase)) return umbrella ? null : root;
+            if (!full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return null;
+            return umbrella ? full[(root.Length + 1)..].Split(Path.DirectorySeparatorChar)[0] : root;
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
     }
 
     private async Task<IReadOnlyList<WorkspaceStatus>> ReprojectChangedAsync()
@@ -254,11 +280,15 @@ public sealed partial class WorkspaceService : IDisposable
         }
         var synced = new List<WorkspaceStatus>();
         if (changed.Length == 0) return synced;
-        foreach (var workspace in ReadAll().Where(item => item.Skills.Any(skill => changed.Contains(skill, StringComparer.OrdinalIgnoreCase))))
+        var focus = _focus;
+        // The project the AI works in goes first, then the others.
+        var affected = ReadAll().Where(item => item.Skills.Any(skill => changed.Contains(skill, StringComparer.OrdinalIgnoreCase)))
+            .OrderBy(item => FocusFolder(item.Path, item.Umbrella == true, focus) is null ? 1 : 0).ToList();
+        foreach (var workspace in affected)
         {
             try
             {
-                var status = await SyncAsync(workspace.Id).ConfigureAwait(false);
+                var status = await SyncAsync(workspace.Id, focus).ConfigureAwait(false);
                 synced.Add(status);
                 lock (_report) _report[status.Id] = status;
             }
@@ -347,13 +377,16 @@ public sealed partial class WorkspaceService : IDisposable
         finally { _gate.Release(); }
     }
 
-    public async Task<WorkspaceStatus> SyncAsync(string id, CancellationToken ct = default)
+    public Task<WorkspaceStatus> SyncAsync(string id, CancellationToken ct = default) => SyncAsync(id, null, ct);
+
+    /// <summary>Rewrites a project; in an umbrella the subfolder that contains <paramref name="focus"/> goes first.</summary>
+    public async Task<WorkspaceStatus> SyncAsync(string id, string? focus, CancellationToken ct = default)
     {
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             var record = Read(id);
-            await ProjectAsync(record, ct).ConfigureAwait(false);
+            await ProjectAsync(record, ct, focus).ConfigureAwait(false);
             return Status(record);
         }
         finally { _gate.Release(); }
@@ -452,7 +485,7 @@ public sealed partial class WorkspaceService : IDisposable
         return files;
     }
 
-    private async Task ProjectAsync(WorkspaceRecord record, CancellationToken ct)
+    private async Task ProjectAsync(WorkspaceRecord record, CancellationToken ct, string? focus = null)
     {
         var issues = new List<WorkspaceIssue>();
         var missing = new List<string>();
@@ -464,11 +497,15 @@ public sealed partial class WorkspaceService : IDisposable
         }
         var desired = DesiredFiles(record, missing, issues);
         foreach (var slug in missing) issues.Add(new(slug, "This skill is no longer in your library."));
+        issues.AddRange(OverlapIssues(record));
         var previousChildren = OwnedChildren(record);
         if (record.Umbrella == true)
         {
             // One copy per direct subfolder, none in the umbrella folder itself.
-            var children = UmbrellaChildren(record.Path);
+            // The subfolder the AI works in first, so its copy is current as early as possible; then alphabetical.
+            var first = FocusFolder(record.Path, true, focus);
+            var children = UmbrellaChildren(record.Path)
+                .OrderBy(child => string.Equals(child, first, StringComparison.OrdinalIgnoreCase) ? 0 : 1).ToList();
             desired = children.SelectMany(child => desired.Select(file => (Key: child + "/" + file.Key, file.Value)))
                 .ToDictionary(file => file.Key, file => file.Value, StringComparer.OrdinalIgnoreCase);
             if (children.Count == 0) issues.Add(new(record.Path, "This umbrella folder has no subfolders yet. New subfolders get the skills automatically."));
@@ -548,6 +585,22 @@ public sealed partial class WorkspaceService : IDisposable
         record.LastSyncedAt = DateTimeOffset.UtcNow;
         _issues[record.Id] = issues;
         await WriteAsync(record).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// A folder registered as its own project while an umbrella project also writes into it gets two managers for the same
+    /// files: double work, and copies that fight once their skill lists differ. Both projects report the overlap.
+    /// </summary>
+    private IEnumerable<WorkspaceIssue> OverlapIssues(WorkspaceRecord record)
+    {
+        foreach (var other in ReadAll().Where(item => item.Id != record.Id))
+        {
+            var (umbrella, inner) = record.Umbrella == true ? (record, other) : other.Umbrella == true ? (other, record) : (null, null);
+            if (umbrella is null || inner is null || FocusFolder(umbrella.Path, true, inner.Path) is null) continue;
+            yield return new(inner.Path, ReferenceEquals(inner, record)
+                ? $"The umbrella project '{umbrella.Name}' already writes skills into this folder. Remove this separate project (keep its files) and choose skills on the umbrella, so the copies are not managed twice."
+                : $"'{inner.Name}' is also registered as its own project inside this umbrella. Remove that separate project (keep its files), so the copies are not managed twice.");
+        }
     }
 
     /// <summary>The umbrella child a project-relative path belongs to, or null for a path in the project folder itself

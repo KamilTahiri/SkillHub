@@ -99,6 +99,8 @@ public sealed partial class McpJsonRpcHandler
         {
             if (method == "notifications/initialized") session?.MarkInitialized();
             if (method == "notifications/cancelled") session?.Cancel(paramsObj?["requestId"]);
+            if (method == StdioProxyRunner.ClientFolderMethod && paramsObj?["path"] is JsonValue folder && folder.TryGetValue<string>(out var path))
+                session?.SetClientFolder(path);
             return null;
         }
         if (method.StartsWith("notifications/", StringComparison.Ordinal))
@@ -123,7 +125,7 @@ public sealed partial class McpJsonRpcHandler
                 "initialize" => HandleInitialize(responseId, paramsObj, session),
                 "ping" => SerializeResult(responseId, new JsonObject()),
                 "tools/list" => HandleToolsList(responseId),
-                "tools/call" => await HandleToolsCallAsync(responseId, paramsObj, session?.Version, request.Token).ConfigureAwait(false),
+                "tools/call" => await HandleToolsCallAsync(responseId, paramsObj, session?.Version, request.Token, session?.ClientFolder).ConfigureAwait(false),
                 "resources/list" => HandleResourcesList(responseId),
                 "resources/templates/list" => HandleResourceTemplatesList(responseId),
                 "resources/read" => HandleResourcesRead(responseId, paramsObj),
@@ -208,7 +210,8 @@ public sealed partial class McpJsonRpcHandler
         return SerializeResult(idNode, result);
     }
 
-    private async Task<string> HandleToolsCallAsync(JsonNode idNode, JsonObject? paramsObj, string? version, CancellationToken ct)
+    private async Task<string> HandleToolsCallAsync(JsonNode idNode, JsonObject? paramsObj, string? version, CancellationToken ct,
+        string? clientFolder = null)
     {
         if (paramsObj?["name"] is not JsonValue tool || !tool.TryGetValue<string>(out var toolName) ||
             string.IsNullOrWhiteSpace(toolName))
@@ -227,7 +230,7 @@ public sealed partial class McpJsonRpcHandler
 
         try
         {
-            if (LibraryWritingTools.Contains(toolName)) _workspaceService?.StartReport();
+            if (LibraryWritingTools.Contains(toolName)) _workspaceService?.StartReport(clientFolder);
             var payload = toolName switch
             {
                 "list_skills" => ExecuteListSkills(arguments),
@@ -266,7 +269,7 @@ public sealed partial class McpJsonRpcHandler
                 "inspect_project_skills" => ExecuteInspectProjectSkills(arguments),
                 _ => throw new ArgumentException($"Unknown tool '{toolName}'.")
             };
-            if (LibraryWritingTools.Contains(toolName)) payload = await WithProjectCopiesAsync(payload, ct).ConfigureAwait(false);
+            if (LibraryWritingTools.Contains(toolName)) payload = await WithProjectCopiesAsync(payload, clientFolder, ct).ConfigureAwait(false);
 
             return SerializeToolCallSuccess(idNode, payload, version != "2024-11-05");
         }
@@ -291,7 +294,7 @@ public sealed partial class McpJsonRpcHandler
     /// projects in the result. Without this wait an agent that checks its project right after the call can still see the
     /// old copy in an umbrella's last subfolders.
     /// </summary>
-    private async Task<string> WithProjectCopiesAsync(string payload, CancellationToken ct)
+    private async Task<string> WithProjectCopiesAsync(string payload, string? clientFolder, CancellationToken ct)
     {
         if (_workspaceService is null || JsonNode.Parse(payload) is not JsonObject result) return payload;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -305,7 +308,9 @@ public sealed partial class McpJsonRpcHandler
                 name = project.Name,
                 path = project.Path,
                 folders = project.Umbrella ? project.Children?.Count ?? 0 : 1,
-                issues = project.Issues.Count
+                issues = project.Issues.Count,
+                // The folder this AI works in, written before the project's other folders.
+                written_first = WorkspaceService.FocusFolder(project.Path, project.Umbrella, clientFolder)
             }), IndentedJson);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)

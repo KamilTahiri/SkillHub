@@ -186,6 +186,9 @@ public static class StdioProxyRunner
             }
         }
 
+        // Tell the daemon which folder the AI client started in, so a skill change is written into that project first.
+        // A notification needs no answer, and a daemon that does not know it ignores it.
+        await writer.WriteLineAsync(ClientFolderNotification(Environment.CurrentDirectory).AsMemory(), lifetime.Token).ConfigureAwait(false);
         var send = SendAsync();
         var receive = ReceiveAsync();
         try
@@ -225,6 +228,12 @@ public static class StdioProxyRunner
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
+
+    /// <summary>The JSON-RPC method of the notification that carries the client's working folder.</summary>
+    public const string ClientFolderMethod = "notifications/skillhub/client_folder";
+
+    internal static string ClientFolderNotification(string folder) =>
+        JsonSerializer.Serialize(new { jsonrpc = "2.0", method = ClientFolderMethod, @params = new { path = folder } });
 
     private static bool HasId(string text)
     {

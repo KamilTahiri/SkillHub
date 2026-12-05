@@ -197,6 +197,85 @@ public sealed class ReleaseEightTests : IDisposable
         Assert.Null(unrelated["projects_updated"]);
     }
 
+    /// <summary>
+    /// 1.8.4: the stdio proxy tells the daemon which folder the AI client started in, and a skill change is written into
+    /// that umbrella subfolder before the others, so the agent's own copy is never the one that lags behind.
+    /// </summary>
+    [Fact]
+    public async Task TheClientsOwnSubfolderIsWrittenFirst()
+    {
+        await using var engine = new SyncEngine(new ProviderDiscoveryService(_root));
+        await engine.CreateSkillAsync(new CanonicalSkillModel
+        {
+            Name = "roblox-luau", Title = "Roblox Luau", Description = "Luau notes. Use when scripting Roblox.", InstructionsMarkdown = "Body."
+        }, "test");
+        var umbrella = Path.Combine(_projects, "Games");
+        var children = Enumerable.Range(1, 8).Select(index => $"Game {index:00}").ToArray();
+        foreach (var child in children) Directory.CreateDirectory(Path.Combine(umbrella, child, "src"));
+        var current = Path.Combine(umbrella, "Game 08", "src");
+
+        using var workspaces = new WorkspaceService(engine, engine.Discovery);
+        var rpc = new McpJsonRpcHandler(engine, null, engine.Discovery, workspaces);
+        var session = new McpSession();
+        async Task<JsonNode> Send(object message)
+        {
+            var response = await rpc.ProcessMessageAsync(JsonSerializer.Serialize(message), session, CancellationToken.None);
+            return response is null ? new JsonObject() : JsonNode.Parse(response)!;
+        }
+        // Exactly what the proxy sends first; it needs no answer.
+        Assert.Null(await rpc.ProcessMessageAsync(StdioProxyRunner.ClientFolderNotification(current), session, CancellationToken.None));
+        Assert.Equal(current, session.ClientFolder);
+        await Send(new { jsonrpc = "2.0", id = 1, method = "initialize", @params = new { protocolVersion = "2025-06-18" } });
+        await Send(new { jsonrpc = "2.0", method = "notifications/initialized" });
+        await Call(rpc, "create_project", new { path = umbrella, skills = new[] { "roblox-luau" }, umbrella = true });
+
+        var result = await Send(new
+        {
+            jsonrpc = "2.0", id = 2, method = "tools/call",
+            @params = new { name = "update_skill", arguments = new { name = "roblox-luau", instructions_markdown = "Updated body." } }
+        });
+        var payload = JsonNode.Parse(result["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
+        var project = Assert.Single(payload["projects_updated"]!.AsArray())!;
+        Assert.Equal("Game 08", project["written_first"]!.GetValue<string>());
+
+        DateTime Written(string child) => File.GetLastWriteTimeUtc(Path.Combine(umbrella, child, ".claude", "skills", "roblox-luau", "SKILL.md"));
+        foreach (var child in children)
+        {
+            Assert.Contains("Updated body.", File.ReadAllText(Path.Combine(umbrella, child, ".claude", "skills", "roblox-luau", "SKILL.md")));
+            if (child != "Game 08") Assert.True(Written("Game 08") <= Written(child), $"Game 08 was written after {child}");
+        }
+
+        // A folder outside every project, or an invalid one, changes nothing.
+        Assert.Null(WorkspaceService.FocusFolder(umbrella, true, _root));
+        Assert.Null(WorkspaceService.FocusFolder(umbrella, true, umbrella));
+        Assert.Equal(umbrella, WorkspaceService.FocusFolder(umbrella, false, current));
+        session.SetClientFolder("relative\\path");
+        Assert.Equal(current, session.ClientFolder);
+    }
+
+    [Fact]
+    public async Task AProjectInsideAnUmbrellaIsReportedAsManagedTwice()
+    {
+        await using var engine = new SyncEngine(new ProviderDiscoveryService(_root));
+        await engine.CreateSkillAsync(new CanonicalSkillModel
+        {
+            Name = "roblox-ui", Title = "Roblox UI", Description = "Roblox HUD layouts. Use when building Roblox UI.", InstructionsMarkdown = "Body."
+        }, "test");
+        var umbrella = Path.Combine(_projects, "Games");
+        var inner = Path.Combine(umbrella, "Tycoon");
+        Directory.CreateDirectory(inner);
+        Directory.CreateDirectory(Path.Combine(umbrella, "Obby"));
+        using var workspaces = new WorkspaceService(engine, engine.Discovery);
+        var rpc = new McpJsonRpcHandler(engine, null, engine.Discovery, workspaces);
+        await rpc.ProcessMessageAsync("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}""");
+        await Call(rpc, "create_project", new { path = umbrella, skills = new[] { "roblox-ui" }, umbrella = true });
+        var separate = await Call(rpc, "create_project", new { path = inner, skills = new[] { "roblox-ui" } });
+        Assert.Contains(separate["project"]!["issues"]!.AsArray(), issue => issue!["problem"]!.GetValue<string>().Contains("umbrella project 'Games'"));
+        var parent = workspaces.Get(workspaces.FindByPath(umbrella)!.Id);
+        await workspaces.SyncAsync(parent.Id);
+        Assert.Contains(workspaces.Get(parent.Id).Issues, issue => issue.Problem.Contains("'Tycoon' is also registered"));
+    }
+
     [Fact]
     public void UmbrellaChildrenSkipHiddenSystemAndToolingFolders()
     {
