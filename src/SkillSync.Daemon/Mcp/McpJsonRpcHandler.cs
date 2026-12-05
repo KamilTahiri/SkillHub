@@ -227,6 +227,7 @@ public sealed partial class McpJsonRpcHandler
 
         try
         {
+            if (LibraryWritingTools.Contains(toolName)) _workspaceService?.StartReport();
             var payload = toolName switch
             {
                 "list_skills" => ExecuteListSkills(arguments),
@@ -265,6 +266,7 @@ public sealed partial class McpJsonRpcHandler
                 "inspect_project_skills" => ExecuteInspectProjectSkills(arguments),
                 _ => throw new ArgumentException($"Unknown tool '{toolName}'.")
             };
+            if (LibraryWritingTools.Contains(toolName)) payload = await WithProjectCopiesAsync(payload, ct).ConfigureAwait(false);
 
             return SerializeToolCallSuccess(idNode, payload, version != "2024-11-05");
         }
@@ -272,6 +274,49 @@ public sealed partial class McpJsonRpcHandler
         {
             return SerializeToolCallError(idNode, ex.Message);
         }
+    }
+
+    /// <summary>Tools that change library skills, whose project copies must be current before the tool reports success.</summary>
+    private static readonly HashSet<string> LibraryWritingTools = new(StringComparer.Ordinal)
+    {
+        "create_skill", "update_skill", "delete_skill", "toggle_skill_provider", "apply_skill_import", "import_community_skill",
+        "activate_catalog_skill", "clone_catalog_skill", "restore_skill", "apply_skill_proposal", "set_skill_scope"
+    };
+
+    /// <summary>How long a tool call waits for project folders (an umbrella with many subfolders takes several seconds).</summary>
+    internal TimeSpan ProjectFlushTimeout { get; set; } = TimeSpan.FromSeconds(90);
+
+    /// <summary>
+    /// Waits until SkillHub has written the change into every project folder that uses the skill, then lists those
+    /// projects in the result. Without this wait an agent that checks its project right after the call can still see the
+    /// old copy in an umbrella's last subfolders.
+    /// </summary>
+    private async Task<string> WithProjectCopiesAsync(string payload, CancellationToken ct)
+    {
+        if (_workspaceService is null || JsonNode.Parse(payload) is not JsonObject result) return payload;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(ProjectFlushTimeout);
+        try
+        {
+            var synced = await _workspaceService.FlushAsync(timeout.Token).ConfigureAwait(false);
+            if (synced.Count == 0) return payload;
+            result["projects_updated"] = JsonSerializer.SerializeToNode(synced.Select(project => new
+            {
+                name = project.Name,
+                path = project.Path,
+                folders = project.Umbrella ? project.Children?.Count ?? 0 : 1,
+                issues = project.Issues.Count
+            }), IndentedJson);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            result["projects_note"] = "SkillHub is still writing this change into your project folders; check them again in a minute.";
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
+        {
+            result["projects_note"] = "The skill is saved, but updating the project folders failed: " + error.Message;
+        }
+        return result.ToJsonString(IndentedJson);
     }
 
     private static List<string> ReadStringList(JsonNode? node)

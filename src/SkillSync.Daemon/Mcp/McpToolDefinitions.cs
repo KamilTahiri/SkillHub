@@ -217,7 +217,7 @@ public static class McpToolDefinitions
               },
               {
                 "name": "update_skill",
-                "description": "Updates an existing skill in the canonical SkillHub store and propagates transpiled updates to all enabled AI providers. Omitted optional fields preserve their existing canonical values (non-destructive partial update).",
+                "description": "Updates an existing skill in the canonical SkillHub store and propagates transpiled updates to all enabled AI providers and to every project folder that uses the skill (umbrella subfolders included); it returns once those copies are written, listing them in projects_updated, so never copy skill files into a project by hand. Omitted optional fields preserve their existing canonical values (non-destructive partial update).",
                 "inputSchema": {
                   "type": "object",
                   "properties": {

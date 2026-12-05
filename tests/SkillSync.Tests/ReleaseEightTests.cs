@@ -132,6 +132,71 @@ public sealed class ReleaseEightTests : IDisposable
         Assert.True(File.Exists(Path.Combine(umbrella, ".claude", "skills", "roblox-ui", "SKILL.md")));
     }
 
+    /// <summary>
+    /// 1.8.3 regression: update_skill answered "synced" while the umbrella was still being rewritten one subfolder at a
+    /// time, so an agent in the alphabetically last child (one that also has its own .git) saw the
+    /// old copy and blamed its Git repository. The call must return only once every subfolder holds the new content.
+    /// </summary>
+    [Fact]
+    public async Task UpdateSkillReturnsOnlyAfterEveryUmbrellaSubfolderHasTheNewCopy()
+    {
+        await using var engine = new SyncEngine(new ProviderDiscoveryService(_root));
+        foreach (var name in new[] { "roblox-ui", "roblox-luau", "roblox-development" })
+            await engine.CreateSkillAsync(new CanonicalSkillModel
+            {
+                Name = name, Title = CanonicalSkillModel.HumanizeSlug(name), Description = "Roblox notes. Use when building Roblox games.", InstructionsMarkdown = "Body."
+            }, "test");
+        var umbrella = Path.Combine(_projects, "Games");
+        var children = Enumerable.Range(1, 10).Select(index => $"Game {index:00}").Append("Zombie Night").ToArray();
+        foreach (var child in children) Directory.CreateDirectory(Path.Combine(umbrella, child));
+        Directory.CreateDirectory(Path.Combine(umbrella, "Zombie Night", ".git", "info"));
+
+        using var workspaces = new WorkspaceService(engine, engine.Discovery);
+        var rpc = new McpJsonRpcHandler(engine, null, engine.Discovery, workspaces);
+        await rpc.ProcessMessageAsync("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}""");
+        await Call(rpc, "create_project", new { path = umbrella, skills = new[] { "roblox-ui", "roblox-luau", "roblox-development" }, umbrella = true });
+
+        var updated = await Call(rpc, "update_skill", new
+        {
+            name = "roblox-development",
+            upsert_supporting_files = new[] { new { relative_path = "references/asset-workflow.md", content = "# Assets\n\nLesson one.\n" } }
+        });
+
+        // No waiting: the copies must already be there when the tool answers.
+        foreach (var child in children)
+            foreach (var tool in new[] { ".claude", ".agents", ".gemini" })
+            {
+                var copy = Path.Combine(umbrella, child, tool, "skills", "roblox-development", "references", "asset-workflow.md");
+                Assert.True(File.Exists(copy), $"{child}/{tool} has no copy yet");
+                Assert.Contains("Lesson one.", File.ReadAllText(copy));
+            }
+        var project = Assert.Single(updated["projects_updated"]!.AsArray())!;
+        Assert.Equal("Games", project["name"]!.GetValue<string>());
+        Assert.Equal(children.Length, project["folders"]!.GetValue<int>());
+        Assert.Equal(0, project["issues"]!.GetValue<int>());
+        Assert.Contains("/.claude/skills/roblox-development/", File.ReadAllText(Path.Combine(umbrella, "Zombie Night", ".git", "info", "exclude")));
+
+        // In the live app writing the global copies can outlast the debounce, so the background pass starts during the
+        // call. The tool still waits for it and still reports the project.
+        workspaces.ChangeDebounce = TimeSpan.Zero;
+        var early = await Call(rpc, "update_skill", new
+        {
+            name = "roblox-development",
+            upsert_supporting_files = new[] { new { relative_path = "references/asset-workflow.md", content = "# Assets\n\nSecond lesson.\n" } }
+        });
+        Assert.Equal("Games", Assert.Single(early["projects_updated"]!.AsArray())!["name"]!.GetValue<string>());
+        foreach (var child in children)
+            Assert.Contains("Second lesson.", File.ReadAllText(Path.Combine(umbrella, child, ".claude", "skills", "roblox-development", "references", "asset-workflow.md")));
+
+        // A skill that no project uses reports no project.
+        await engine.CreateSkillAsync(new CanonicalSkillModel
+        {
+            Name = "css-notes", Title = "CSS notes", Description = "CSS notes. Use when styling pages.", InstructionsMarkdown = "Body."
+        }, "test");
+        var unrelated = await Call(rpc, "update_skill", new { name = "css-notes", description = "CSS layout notes. Use when styling pages." });
+        Assert.Null(unrelated["projects_updated"]);
+    }
+
     [Fact]
     public void UmbrellaChildrenSkipHiddenSystemAndToolingFolders()
     {

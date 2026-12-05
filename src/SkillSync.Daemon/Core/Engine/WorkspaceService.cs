@@ -98,7 +98,7 @@ public sealed partial class WorkspaceService : IDisposable
     {
         _engine = engine;
         _discovery = discovery;
-        _debounce = new Timer(_ => _ = ReprojectChangedAsync(), null, Timeout.Infinite, Timeout.Infinite);
+        _debounce = new Timer(_ => _ = RunReprojectionAsync(), null, Timeout.Infinite, Timeout.Infinite);
         _engine.SkillChanged += OnSkillChanged;
         RefreshUmbrellaWatchers();
     }
@@ -191,13 +191,60 @@ public sealed partial class WorkspaceService : IDisposable
 
     public string Root => System.IO.Path.Combine(_discovery.SkillHubRoot, "workspaces");
 
+    /// <summary>How long skill changes coalesce before the project folders are rewritten in the background.</summary>
+    public TimeSpan ChangeDebounce { get; set; } = TimeSpan.FromMilliseconds(600);
+
     private void OnSkillChanged(string slug)
     {
         lock (_changed) _changed.Add(slug);
-        _debounce.Change(600, Timeout.Infinite);
+        try { _debounce.Change(ChangeDebounce, Timeout.InfiniteTimeSpan); }
+        catch (ObjectDisposedException) { }
     }
 
-    private async Task ReprojectChangedAsync()
+    private readonly object _reprojectionLock = new();
+    private Task<IReadOnlyList<WorkspaceStatus>> _reprojection = Task.FromResult<IReadOnlyList<WorkspaceStatus>>([]);
+
+    /// <summary>Queues one pass over the changed skills behind any pass already running, so passes never overlap.</summary>
+    private Task<IReadOnlyList<WorkspaceStatus>> RunReprojectionAsync()
+    {
+        lock (_reprojectionLock)
+        {
+            _reprojection = _reprojection.ContinueWith(_ => ReprojectChangedAsync(), CancellationToken.None,
+                TaskContinuationOptions.None, TaskScheduler.Default).Unwrap();
+            return _reprojection;
+        }
+    }
+
+    /// <summary>
+    /// Writes every pending skill change into the project folders now instead of after the debounce, and waits until
+    /// that is done. An umbrella project rewrites each subfolder in turn, which takes seconds, so a caller that reports a
+    /// skill as synced must wait here first: otherwise the last subfolders still hold the old copy when it checks.
+    /// Returns the projects that were rewritten.
+    /// </summary>
+    public async Task<IReadOnlyList<WorkspaceStatus>> FlushAsync(CancellationToken ct = default)
+    {
+        try { _debounce.Change(Timeout.Infinite, Timeout.Infinite); }
+        catch (ObjectDisposedException) { return []; }
+        await RunReprojectionAsync().WaitAsync(ct).ConfigureAwait(false);
+        lock (_report)
+        {
+            // A slow write can outlast the debounce, so a pass may have started (and finished) during the call itself.
+            var synced = _report.Values.ToList();
+            _report.Clear();
+            return synced;
+        }
+    }
+
+    /// <summary>Projects rewritten since <see cref="StartReport"/>, returned by <see cref="FlushAsync"/>.</summary>
+    private readonly Dictionary<string, WorkspaceStatus> _report = new(StringComparer.Ordinal);
+
+    /// <summary>Starts collecting the projects that background passes rewrite, for the next <see cref="FlushAsync"/>.</summary>
+    public void StartReport()
+    {
+        lock (_report) _report.Clear();
+    }
+
+    private async Task<IReadOnlyList<WorkspaceStatus>> ReprojectChangedAsync()
     {
         string[] changed;
         lock (_changed)
@@ -205,11 +252,19 @@ public sealed partial class WorkspaceService : IDisposable
             changed = [.. _changed];
             _changed.Clear();
         }
+        var synced = new List<WorkspaceStatus>();
+        if (changed.Length == 0) return synced;
         foreach (var workspace in ReadAll().Where(item => item.Skills.Any(skill => changed.Contains(skill, StringComparer.OrdinalIgnoreCase))))
         {
-            try { await SyncAsync(workspace.Id).ConfigureAwait(false); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or KeyNotFoundException) { }
+            try
+            {
+                var status = await SyncAsync(workspace.Id).ConfigureAwait(false);
+                synced.Add(status);
+                lock (_report) _report[status.Id] = status;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or KeyNotFoundException or ObjectDisposedException) { }
         }
+        return synced;
     }
 
     public IReadOnlyList<WorkspaceStatus> List() => ReadAll().OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase).Select(Status).ToArray();
