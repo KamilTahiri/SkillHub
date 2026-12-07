@@ -812,8 +812,11 @@ test('workbench at desktop and docked sizes, with keyboard, themes, Markdown and
       await wait('document.querySelector(".workspace-skill-flags [data-redundant=fixture]")', 'Redundant badge missing');
       assert.match(await evaluate('document.querySelector("[data-redundant-summary]").textContent'), /1 skill is also synced globally/);
       assert.equal(await evaluate('document.querySelector("[data-keep-local]").checked'), true);
+      await evaluate('window.__detailBeforeScope = document.querySelector(".workspace-detail")');
       await click('[data-make-project-only="fixture"]');
       await until(() => fixture.scopeRequests.length === 2, 'Project-only switch was not sent');
+      // The switch refreshes the library and then re-renders the project: wait for it, or the next click lands on the old view.
+      await wait('document.querySelector(".workspace-detail") && document.querySelector(".workspace-detail") !== window.__detailBeforeScope', 'project did not re-render after the scope switch');
       assert.deepEqual(fixture.scopeRequests[1], { scope: 'project', names: ['fixture'] });
       assert.doesNotMatch(await evaluate('document.querySelector("main").textContent'), /github\/instructions/);
       assert.match(await evaluate('document.querySelector("[data-umbrella-note]")?.textContent ?? ""'), /umbrella folder once/);
