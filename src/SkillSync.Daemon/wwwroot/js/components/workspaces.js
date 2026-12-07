@@ -76,6 +76,7 @@ export function createWorkspaces(root, app) {
       const changed = [...chosen].sort().join() !== [...workspace.skills].sort().join() || [...targets].sort().join() !== [...workspace.targets].sort().join() ||
         keepLocal !== (workspace.keep_local !== false) || umbrella !== (workspace.umbrella === true);
       save.disabled = !changed;
+      bulk?.refresh();
       count.textContent = chosen.size + (chosen.size === 1 ? ' skill selected' : ' skills selected');
     };
     function renderSkills() {
@@ -116,6 +117,7 @@ export function createWorkspaces(root, app) {
     }
     search.addEventListener('input', renderSkills);
     renderSkills();
+    const bulk = bulkPicker(library, chosen, () => { renderSkills(); dirty(); });
     const targetBoxes = h('div', { class: 'workspace-targets', role: 'group', 'aria-label': 'Project folders to write' },
       data.targets.map(target => h('label', { class: 'chip-toggle' },
         h('input', { type: 'checkbox', checked: targets.has(target.id), 'data-target': target.id,
@@ -172,9 +174,79 @@ export function createWorkspaces(root, app) {
           ? (workspace.umbrella ? 'On: each subfolder that is a Git repository lists the generated folders in its own .git/info/exclude. ' : 'On: the generated folders stay out of git status and commits, which suits solo work. ') +
             'Off: commit them so everyone who clones the repository gets the skills.'
           : 'This folder is not a Git repository, so there is nothing to exclude.')),
-      h('div', { class: 'settings-group' }, h('div', { class: 'spread' }, h('h3', {}, 'Skills for this project'), count), search, skillList),
+      h('div', { class: 'settings-group' }, h('div', { class: 'spread' }, h('h3', {}, 'Skills for this project'), count), bulk?.node ?? '', search, skillList),
       h('footer', { class: 'workspace-foot' }, feedback, save,
         h('small', { class: 'field-help' }, 'Edit skills in SkillHub; project copies update automatically. Copies edited inside the project are never overwritten.')));
+  }
+
+  /**
+   * "Add by tag / source": attach (or detach) every library skill with a tag or from one source pack in one click.
+   * It edits the selection only; Save & sync writes it, like ticking the boxes one by one. Matches the server's tag/source
+   * selection (set_project_skills): managed skills only, never catalog entries or SkillHub's own system skills.
+   */
+  function bulkPicker(library, chosen, onChange) {
+    const groups = packGroups(library);
+    if (!groups.tags.length && !groups.sources.length) return null;
+    const all = [...groups.tags, ...groups.sources];
+    const option = group => h('option', { value: group.id }, group.label + ' · ' + group.keys.length + (group.keys.length === 1 ? ' skill' : ' skills'));
+    const select = h('select', { class: 'select', 'aria-label': 'Choose a tag or source', 'data-bulk-select': '' },
+      h('option', { value: '' }, 'Choose a tag or source…'),
+      groups.tags.length > 0 && h('optgroup', { label: 'Tags' }, groups.tags.map(option)),
+      groups.sources.length > 0 && h('optgroup', { label: 'Sources' }, groups.sources.map(option)));
+    const status = h('small', { class: 'muted bulk-status', role: 'status', 'aria-live': 'polite', 'data-bulk-status': '' });
+    const current = () => all.find(group => group.id === select.value);
+    const apply = adding => {
+      const group = current();
+      if (!group) return;
+      const changed = group.keys.filter(key => chosen.has(key) !== adding);
+      for (const key of changed) adding ? chosen.add(key) : chosen.delete(key);
+      onChange();
+      status.textContent = changed.length
+        ? (adding ? 'Added ' : 'Removed ') + changed.length + (changed.length === 1 ? ' skill' : ' skills') + ' (' + group.label + '). Save & sync to apply.'
+        : 'Nothing to change for ' + group.label + '.';
+    };
+    const addAll = button([icon('plus'), 'Add all'], () => apply(true), 'small', { 'data-bulk-add': '' });
+    const removeAll = button('Remove all', () => apply(false), 'small quiet', { 'data-bulk-remove': '' });
+    const refresh = () => {
+      const group = current();
+      const inProject = group ? group.keys.filter(key => chosen.has(key)).length : 0;
+      addAll.disabled = !group || inProject === group.keys.length;
+      removeAll.disabled = !group || inProject === 0;
+      addAll.title = group ? (group.keys.length - inProject) + ' of ' + group.keys.length + ' not in this project yet' : '';
+    };
+    select.addEventListener('change', () => { status.textContent = ''; refresh(); });
+    refresh();
+    const node = h('div', { class: 'bulk-picker', role: 'group', 'aria-label': 'Add by tag or source', 'data-bulk-picker': '' },
+      h('span', { class: 'bulk-label' }, 'Add by tag / source'), select, addAll, removeAll, status);
+    return { node, refresh };
+  }
+
+  /** Tags and source packs of the managed library, each with the skill keys it selects. */
+  function packGroups(library) {
+    const tags = new Map();
+    const sources = new Map();
+    for (const skill of library) {
+      if (skill.is_catalog_only || skill.source_category === 'system') continue;
+      const key = skillKey(skill);
+      for (const tag of new Set((skill.tags ?? []).map(tag => String(tag).trim().toLowerCase()).filter(Boolean))) {
+        if (!tags.has(tag)) tags.set(tag, []);
+        tags.get(tag).push(key);
+      }
+      const pack = skill.import_source || (skill.source_category === 'template' ? 'built-in:' + (skill.origin_provider || 'Built-in') : 'personal');
+      if (!sources.has(pack)) sources.set(pack, []);
+      sources.get(pack).push(key);
+    }
+    const byLabel = (a, b) => a.label.localeCompare(b.label);
+    return {
+      tags: [...tags].map(([tag, keys]) => ({ id: 'tag:' + tag, label: '#' + tag, keys })).sort(byLabel),
+      sources: [...sources].map(([pack, keys]) => ({ id: 'source:' + pack, label: packLabel(pack), keys })).sort(byLabel)
+    };
+  }
+
+  function packLabel(pack) {
+    if (pack === 'personal') return 'Personal skills';
+    if (pack.startsWith('built-in:')) return pack.slice('built-in:'.length) + ' (built-in)';
+    return pack;
   }
 
   /** Single folder or umbrella: an umbrella writes into each direct subfolder and never into itself. */

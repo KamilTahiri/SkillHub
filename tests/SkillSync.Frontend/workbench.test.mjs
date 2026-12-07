@@ -827,6 +827,24 @@ test('workbench at desktop and docked sizes, with keyboard, themes, Markdown and
       await wait('document.querySelectorAll("[data-umbrella-children] .chip").length === 2', 'umbrella children were not listed');
       assert.match(await evaluate('document.querySelector("[data-umbrella-children]").textContent'), /2 subfolders receive the skills.*obby.*tycoon/);
       assert.match(await evaluate('document.querySelector(".workspace-tab small").textContent'), /umbrella, 2 folders/);
+      // Add by tag / source: one click selects every managed skill with a tag (or from a source), Remove all takes them out.
+      await wait('document.querySelector("[data-bulk-picker] [data-bulk-select]")', 'Add by tag / source picker missing');
+      const bulkOptions = await evaluate('[...document.querySelectorAll("[data-bulk-select] option")].map(o => o.value).filter(Boolean)');
+      assert.ok(bulkOptions.includes('tag:three') && bulkOptions.includes('source:personal'), 'tags and sources are offered: ' + bulkOptions);
+      assert.ok(!bulkOptions.includes('tag:workflow') && !bulkOptions.includes('tag:skillhub'), 'catalog and system skills are never matched');
+      assert.match(await evaluate('[...document.querySelectorAll("[data-bulk-select] option")].find(o => o.value === "tag:three").textContent'), /#three · 3 skills/);
+      assert.equal(await evaluate('document.querySelector("[data-bulk-add]").disabled'), true, 'nothing to add before a choice');
+      const chooseBulk = value => evaluate(`(() => { const s = document.querySelector("[data-bulk-select]"); s.value = ${JSON.stringify(value)}; s.dispatchEvent(new Event("change")); })()`);
+      await chooseBulk('tag:three');
+      await click('[data-bulk-add]');
+      assert.match(await evaluate('document.querySelector("[data-bulk-status]").textContent'), /Added 2 skills \(#three\)/);
+      assert.equal(await evaluate('document.querySelector("[data-bulk-add]").disabled'), true, 'every #three skill is now chosen');
+      assert.deepEqual(await evaluate('[...document.querySelectorAll(".workspace-skill input:checked")].map(i => i.dataset.skill).sort()'), ['conflicted', 'fixture', 'mirrored']);
+      await chooseBulk('tag:two');
+      await click('[data-bulk-remove]');
+      assert.match(await evaluate('document.querySelector("[data-bulk-status]").textContent'), /Removed 2 skills \(#two\)/);
+      await click('.workspace-foot .primary');
+      await until(() => fixture.workspaceUpdate?.skills?.join() === 'conflicted', 'Tag selection was not saved: ' + JSON.stringify(fixture.workspaceUpdate));
 
       // Relative times are English whatever the system locale is.
       await send('Emulation.setLocaleOverride', { locale: 'de-DE' });

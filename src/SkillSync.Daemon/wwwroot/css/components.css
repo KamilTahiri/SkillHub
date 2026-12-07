@@ -1978,6 +1978,11 @@ dialog.wide-dialog { width: min(980px, calc(100% - 24px)); }
 .workspace-skill:hover { background: var(--surface-2); }
 .workspace-skill-text { display: grid; min-width: 0; }
 .workspace-skill-text small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bulk-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-s, 8px); background: var(--raised); }
+.bulk-picker .bulk-label { font-weight: 600; font-size: .9rem; }
+.bulk-picker .select { flex: 1 1 220px; min-width: 0; max-width: 360px; }
+.bulk-picker .bulk-status { flex-basis: 100%; }
+.bulk-picker .bulk-status:empty { display: none; }
 .workspace-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .umbrella-children { display: grid; gap: 8px; margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--raised); }
 .umbrella-children .chips { list-style: none; margin: 0; padding: 0; }

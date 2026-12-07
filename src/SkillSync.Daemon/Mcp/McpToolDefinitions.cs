@@ -133,7 +133,7 @@ public static class McpToolDefinitions
               },
               {
                 "name": "create_skill",
-                "description": "Creates a new canonical AI skill in SkillHub and automatically transpiles and syncs it to all installed AI providers (Claude, Gemini/Antigravity, OpenAI Codex, Cursor). Always use this tool instead of writing directly to ~/.claude/skills, ~/.gemini/skills, ~/.codex/skills, ~/.agents/skills, or .cursor/rules. Write the description as a trigger + pointer (when to use it, and that the full SKILL.md must be read first when it has guardrails), never as a summary of its rules.",
+                "description": "Creates a new canonical AI skill in SkillHub and automatically transpiles and syncs it to all installed AI providers (Claude, Gemini/Antigravity, OpenAI Codex, Cursor). Always use this tool instead of writing directly to ~/.claude/skills, ~/.gemini/skills, ~/.codex/skills, ~/.agents/skills, or .cursor/rules. Write the description as a trigger + pointer (when to use it, and that the full SKILL.md must be read first when it has guardrails), never as a summary of its rules. Tags: always give 1-3 short lowercase tags, reusing tags from list_tags first; invent a new tag only when nothing existing fits.",
                 "inputSchema": {
                   "type": "object",
                   "properties": {
@@ -173,7 +173,7 @@ public static class McpToolDefinitions
                     "tags": {
                       "type": "array",
                       "items": { "type": "string" },
-                      "description": "Optional categorization tags."
+                      "description": "1-3 short lowercase tags. Reuse existing library tags (list_tags) before inventing a new one, to avoid duplicates such as '3d' vs '3d-art'."
                     },
                     "allowed_tools": {
                       "type": "array",
@@ -217,7 +217,7 @@ public static class McpToolDefinitions
               },
               {
                 "name": "update_skill",
-                "description": "Updates an existing skill in the canonical SkillHub store and propagates transpiled updates to all enabled AI providers and to every project folder that uses the skill (umbrella subfolders included); it returns once those copies are written, listing them in projects_updated, so never copy skill files into a project by hand. Omitted optional fields preserve their existing canonical values (non-destructive partial update).",
+                "description": "Updates an existing skill in the canonical SkillHub store and propagates transpiled updates to all enabled AI providers and to every project folder that uses the skill (umbrella subfolders included); it returns once those copies are written, listing them in projects_updated, so never copy skill files into a project by hand. Omitted optional fields preserve their existing canonical values (non-destructive partial update). Leave tags out for minor edits; change them only when the skill's domain or scope really changed, reusing existing tags (list_tags).",
                 "inputSchema": {
                   "type": "object",
                   "properties": {
@@ -249,7 +249,8 @@ public static class McpToolDefinitions
                     },
                     "tags": {
                       "type": "array",
-                      "items": { "type": "string" }
+                      "items": { "type": "string" },
+                      "description": "Replaces all tags. Omit for minor edits; set only when the skill's domain or scope changed, reusing existing library tags (list_tags)."
                     },
                     "allowed_tools": {
                       "type": "array",
@@ -449,7 +450,7 @@ public static class McpToolDefinitions
               },
               {
                 "name": "apply_skill_import",
-                "description": "Import the reviewed revision. Defaults to a local copy with no provider deployments.",
+                "description": "Import the reviewed revision. Defaults to a local copy with no provider deployments. If the imported skills have no tags, offer the user in one short sentence to tag them with manage_tags, reusing existing tags from list_tags.",
                 "inputSchema": {
                   "type": "object",
                   "properties": {
@@ -464,7 +465,7 @@ public static class McpToolDefinitions
               },
               {
                 "name": "import_community_skill",
-                "description": "Imports an open-source skill from GitHub or skills.sh (e.g., 'vercel-labs/agent-skills/skills/react-best-practices') into SkillHub and, by default, syncs it to every detected AI tool (Codex, Gemini/Antigravity, Claude) so it works immediately. If the skill ships executable scripts, nothing is imported until confirmed: the response has status 'needs_confirmation' with the script list, risk flags, GitHub stars and installs. Show these to the user, and only after they agree call again with confirm_scripts: true.",
+                "description": "Imports an open-source skill from GitHub or skills.sh (e.g., 'vercel-labs/agent-skills/skills/react-best-practices') into SkillHub and, by default, syncs it to every detected AI tool (Codex, Gemini/Antigravity, Claude) so it works immediately. If the skill ships executable scripts, nothing is imported until confirmed: the response has status 'needs_confirmation' with the script list, risk flags, GitHub stars and installs. Show these to the user, and only after they agree call again with confirm_scripts: true. If the imported skill has no tags (untagged in the result), offer in one short sentence to tag it with manage_tags, reusing existing tags from list_tags.",
                 "inputSchema": {
                   "type": "object",
                   "properties": {
@@ -548,7 +549,9 @@ public static class McpToolDefinitions
                     "scope": { "type": "string", "enum": ["global", "project", "off"] },
                     "names": { "type": "array", "items": { "type": "string" }, "description": "Skill names (slugs)." },
                     "tag": { "type": "string", "description": "Every library skill with this tag." },
-                    "source": { "type": "string", "description": "Every skill imported from this repository (owner/repo), or 'personal' for skills written in SkillHub." }
+                    "tags": { "type": "array", "items": { "type": "string" }, "description": "Every library skill with any of these tags." },
+                    "source": { "type": "string", "description": "Every skill imported from this repository (owner/repo), or 'personal' for skills written in SkillHub." },
+                    "sources": { "type": "array", "items": { "type": "string" }, "description": "Every skill from any of these sources." }
                   },
                   "required": ["scope"],
                   "additionalProperties": false
@@ -575,15 +578,17 @@ public static class McpToolDefinitions
               },
               {
                 "name": "set_project_skills",
-                "description": "Chooses skills for a project folder (registered automatically on first use) and writes them into the project's AI folders. Name skills and/or a whole pack by tag or source. make_project_only: true also moves those skills off global sync so they cost no tokens in other chats. Use for requests like 'use the Roblox pack in this repo'.",
+                "description": "Chooses skills for a project folder (registered automatically on first use) and writes them into the project's AI folders. Name skills and/or whole packs by tags or sources, so one call wires up a project (e.g. tags: ['blender'] adds every blender skill; mode: 'remove' with a tag detaches them). Several tags (or sources) add up; tags plus sources keep only skills matching both. The result lists matched, added and removed skills. make_project_only: true also moves those skills off global sync so they cost no tokens in other chats. Use for requests like 'use the Roblox pack in this repo'.",
                 "inputSchema": {
                   "type": "object",
                   "properties": {
                     "path": { "type": "string", "minLength": 1, "description": "Absolute path of the project folder (the repository root)." },
                     "skills": { "type": "array", "items": { "type": "string" }, "description": "Skill names (slugs)." },
-                    "tag": { "type": "string", "description": "Add every library skill with this tag." },
-                    "source": { "type": "string", "description": "Add every skill imported from this repository (owner/repo), or 'personal'." },
-                    "mode": { "type": "string", "enum": ["add", "remove", "replace"], "description": "add (default) keeps the project's other skills; remove takes these out; replace sets exactly these." },
+                    "tag": { "type": "string", "description": "Select every library skill with this tag (same as tags: [tag])." },
+                    "tags": { "type": "array", "items": { "type": "string" }, "description": "Select every library skill carrying any of these tags." },
+                    "source": { "type": "string", "description": "Select every skill imported from this repository (owner/repo), or 'personal' (same as sources: [source])." },
+                    "sources": { "type": "array", "items": { "type": "string" }, "description": "Select every skill from any of these sources (owner/repo, 'personal', or 'built-in:<Provider>')." },
+                    "mode": { "type": "string", "enum": ["add", "remove", "replace"], "description": "add (default) keeps the project's other skills; remove takes the selected skills (by name, tag or source) out; replace sets exactly these." },
                     "make_project_only": { "type": "boolean", "description": "Also set these skills to Project-only scope (removes them from global sync)." },
                     "targets": { "type": "array", "items": { "type": "string", "enum": ["claude", "codex", "gemini", "cursor", "copilot", "windsurf", "cline", "roocode"] }, "description": "Project folders to write (default claude, codex, gemini, cursor)." },
                     "keep_local": { "type": "boolean", "description": "Keep the generated folders out of Git via .git/info/exclude (default true). false: commit them for a team." },
@@ -595,7 +600,7 @@ public static class McpToolDefinitions
               },
               {
                 "name": "list_tags",
-                "description": "Token-efficient tag audit. Returns every tag with its skill count and skill slugs, each skill's {slug, name, scope, source, tags} (never bodies or companion files), and hygiene issues: untagged skills, near-duplicate tags (spelling, separator, plural, typo, narrower), single-use and unused tags. Fix them with manage_tags.",
+                "description": "Token-efficient tag audit. Returns every tag with its skill count and skill slugs, each skill's {slug, name, scope, source, tags} (never bodies or companion files), and hygiene issues: untagged skills, near-duplicate tags (spelling, separator, plural, typo, narrower), single-use and unused tags. Fix them with manage_tags. Call it before tagging a new or imported skill so you reuse existing tags. If untagged skills show up while you are already working with SkillHub, briefly offer to tag them; never interrupt unrelated work for it.",
                 "inputSchema": {
                   "type": "object",
                   "properties": {
@@ -634,7 +639,9 @@ public static class McpToolDefinitions
                     "name": { "type": "string", "description": "Display name (default: the folder name)." },
                     "skills": { "type": "array", "items": { "type": "string" } },
                     "tag": { "type": "string", "description": "Also add every library skill with this tag." },
+                    "tags": { "type": "array", "items": { "type": "string" }, "description": "Also add every library skill with any of these tags." },
                     "source": { "type": "string", "description": "Also add every skill imported from this owner/repo, or 'personal'." },
+                    "sources": { "type": "array", "items": { "type": "string" }, "description": "Also add every skill from any of these sources." },
                     "targets": { "type": "array", "items": { "type": "string", "enum": ["claude", "codex", "gemini", "cursor", "copilot", "windsurf", "cline", "roocode"] } },
                     "keep_local": { "type": "boolean", "description": "Keep generated folders out of Git (default true)." },
                     "create_folder": { "type": "boolean", "description": "Create the folder when it does not exist yet." },

@@ -87,7 +87,8 @@ public sealed partial class McpJsonRpcHandler
         var mode = args["mode"]?.GetValue<string>() ?? "add";
         // Changing only the folder settings (umbrella mode, Keep local, targets) needs no skill names.
         var settingsOnly = args["umbrella"] is not null || args["keep_local"] is not null || args["targets"] is not null;
-        var names = ResolveSkillSelection(args, required: mode != "replace" && !settingsOnly);
+        var names = ResolveSkillSelection(args, required: mode != "replace" && !settingsOnly, out var matched);
+        var before = Workspaces.FindByPath(path)?.Skills.ToHashSet(StringComparer.OrdinalIgnoreCase) ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var targets = args["targets"] is JsonArray ? ReadStringList(args["targets"]) : null;
         var keepLocal = args["keep_local"]?.GetValue<bool>();
         ScopeChangeResult? scope = null;
@@ -102,7 +103,13 @@ public sealed partial class McpJsonRpcHandler
                 project.Id, project.Name, project.Path, project.Skills, project.Targets, project.KeepLocal, project.GitRepo,
                 files_written = project.FileCount, also_global = project.AlsoGlobal, project.Issues, project.Umbrella, project.Children
             },
+            mode,
+            selected = names.Count > 0 && matched.Count > 0 ? names : null,
+            matched = matched.Count > 0 ? matched : null,
+            added = project.Skills.Where(skill => !before.Contains(skill)).ToList(),
+            removed = before.Where(skill => !project.Skills.Contains(skill, StringComparer.OrdinalIgnoreCase)).OrderBy(skill => skill, StringComparer.Ordinal).ToList(),
             made_project_only = scope?.Changed,
+            untagged_in_project = UntaggedAmong(project.Skills),
             message = project.AlsoGlobal is { Count: > 0 } alsoGlobal
                 ? $"{alsoGlobal.Count} of these skills are also synced globally, so tools see them twice. Pass make_project_only: true (or call set_skill_scope) to keep them only in projects."
                 : project.KeepLocal && project.GitRepo ? "Written and kept out of Git through .git/info/exclude." : "Written."
@@ -202,6 +209,7 @@ public sealed partial class McpJsonRpcHandler
     {
         var path = args["path"]?.GetValue<string>() ?? throw new ArgumentException("path is required: the project folder.");
         var names = args["skills"] is not null || args["names"] is not null || args["tag"] is not null || args["source"] is not null
+                || args["tags"] is not null || args["sources"] is not null
             ? ResolveSkillSelection(args, required: false) : [];
         var targets = args["targets"] is JsonArray ? ReadStringList(args["targets"]) : null;
         var result = await Workspaces.CreateAsync(path, args["name"]?.GetValue<string>(), names, targets, args["keep_local"]?.GetValue<bool>(),
@@ -223,6 +231,15 @@ public sealed partial class McpJsonRpcHandler
         }, SnakeJson);
     }
 
+    /// <summary>Managed skills among these names that carry no tag: a passive hint, never a reason to interrupt other work.</summary>
+    private List<string>? UntaggedAmong(IEnumerable<string> names)
+    {
+        var wanted = names.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var untagged = _syncEngine.ListSkills().Where(skill => !skill.IsCatalogOnly && skill.SourceCategory != "system" &&
+            wanted.Contains(skill.Name) && skill.Tags.Count == 0).Select(skill => skill.Name).OrderBy(name => name, StringComparer.Ordinal).ToList();
+        return untagged.Count > 0 ? untagged : null;
+    }
+
     private string ExecuteInspectProjectSkills(JsonObject args)
     {
         var path = args["path"]?.GetValue<string>() ?? throw new ArgumentException("path is required: the folder you are working in.");
@@ -230,20 +247,54 @@ public sealed partial class McpJsonRpcHandler
         return JsonSerializer.Serialize(report, SnakeJson);
     }
 
-    /// <summary>Skill names from "names"/"skills", plus every skill of "tag" and/or "source" (an owner/repo or "personal").</summary>
-    private List<string> ResolveSkillSelection(JsonObject args, bool required)
+    /// <summary>
+    /// Skill names from "names"/"skills", plus whole packs: every skill of "tag"/"tags" and/or "source"/"sources"
+    /// (an owner/repo, "personal" or "built-in:Provider"). Several tags (or sources) add up; giving tags and sources together keeps the
+    /// skills that match both (e.g. the blender-tagged skills of one pack).
+    /// </summary>
+    private List<string> ResolveSkillSelection(JsonObject args, bool required) => ResolveSkillSelection(args, required, out _);
+
+    private List<string> ResolveSkillSelection(JsonObject args, bool required, out Dictionary<string, int> matched)
     {
         var names = ReadStringList(args["names"]).Concat(ReadStringList(args["skills"])).ToList();
-        var tag = args["tag"]?.GetValue<string>();
-        var source = args["source"]?.GetValue<string>();
-        if (!string.IsNullOrWhiteSpace(tag) || !string.IsNullOrWhiteSpace(source))
+        matched = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var tags = ReadStringOrList(args, "tag", "tags").Select(SyncEngine.NormalizeTag).Where(tag => tag.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var sources = ReadStringOrList(args, "source", "sources").Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (tags.Count > 0 || sources.Count > 0)
         {
-            var pack = _syncEngine.SelectPack(tag, source);
-            if (pack.Count == 0) throw new ArgumentException($"No library skills match {(string.IsNullOrWhiteSpace(tag) ? "source '" + source + "'" : "tag '" + tag + "'")}.");
-            names.AddRange(pack.Select(skill => skill.Name));
+            HashSet<string>? byTag = null, bySource = null;
+            foreach (var tag in tags)
+            {
+                var pack = _syncEngine.SelectPack(tag, null);
+                if (pack.Count == 0) throw new ArgumentException($"No library skills have the tag '{tag}'. list_tags shows the tags in use.");
+                matched["tag:" + tag] = pack.Count;
+                (byTag ??= new(StringComparer.OrdinalIgnoreCase)).UnionWith(pack.Select(skill => skill.Name));
+            }
+            foreach (var source in sources)
+            {
+                var pack = _syncEngine.SelectPack(null, source);
+                if (pack.Count == 0) throw new ArgumentException($"No library skills come from source '{source}'.");
+                matched["source:" + source] = pack.Count;
+                (bySource ??= new(StringComparer.OrdinalIgnoreCase)).UnionWith(pack.Select(skill => skill.Name));
+            }
+            var selected = byTag is not null && bySource is not null ? byTag.Intersect(bySource, StringComparer.OrdinalIgnoreCase).ToList()
+                : (byTag ?? bySource)!.ToList();
+            if (selected.Count == 0)
+                throw new ArgumentException($"No library skill matches both tag(s) {string.Join(", ", tags)} and source(s) {string.Join(", ", sources)}.");
+            names.AddRange(selected.OrderBy(name => name, StringComparer.Ordinal));
         }
-        if (required && names.Count == 0) throw new ArgumentException("Name the skills, or give a tag or source pack.");
+        if (required && names.Count == 0) throw new ArgumentException("Name the skills, or give tags or sources to select whole packs.");
         return names.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary>Values of a single-string argument and its array twin ("tag" and "tags"); a bare string for the array is accepted too.</summary>
+    private static List<string> ReadStringOrList(JsonObject args, string single, string plural)
+    {
+        var values = ReadStringList(args[plural]);
+        if (args[plural] is JsonValue lone && lone.TryGetValue<string>(out var text) && !string.IsNullOrWhiteSpace(text)) values.Add(text.Trim());
+        if (args[single] is JsonValue one && one.TryGetValue<string>(out var value) && !string.IsNullOrWhiteSpace(value)) values.Add(value.Trim());
+        return values;
     }
 
     private static readonly JsonSerializerOptions SnakeJson = new()

@@ -591,7 +591,8 @@ public sealed partial class McpJsonRpcHandler
         var request = new SkillImportApplyRequest(args["revision"]!.GetValue<string>(), args["name"]?.GetValue<string>(),
             ReadStringList(args["providers"]));
         var model = await _importer.ApplyImportAsync(id, request, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { model.Name, model.Revision, model.Destinations }, StructuredJson);
+        var untagged = UntaggedImportHint([model]);
+        return JsonSerializer.Serialize(new { model.Name, model.Revision, model.Destinations, untagged = untagged?.Skills, tag_hint = untagged?.Hint }, StructuredJson);
     }
 
     /// <summary>Tier-1 AI tools found on this PC: what an import syncs to unless the caller says otherwise.</summary>
@@ -614,7 +615,8 @@ public sealed partial class McpJsonRpcHandler
             return JsonSerializer.Serialize(new
             {
                 status = "imported", imported_count = local.ImportedCount,
-                skills = local.Skills.Select(s => new { name = s.Name, title = s.GetEffectiveTitle() }), message = local.Message
+                skills = local.Skills.Select(s => new { name = s.Name, title = s.GetEffectiveTitle() }), message = local.Message,
+                untagged = UntaggedImportHint(local.Skills)?.Skills, tag_hint = UntaggedImportHint(local.Skills)?.Hint
             }, IndentedJson);
         }
 
@@ -656,10 +658,21 @@ public sealed partial class McpJsonRpcHandler
             repository = plan.Repository,
             stars,
             revision = plan.Revision,
+            untagged = UntaggedImportHint([saved])?.Skills,
+            tag_hint = UntaggedImportHint([saved])?.Hint,
             message = providers.Count > 0
                 ? "Imported '" + saved.GetEffectiveTitle() + "' and synced it to " + string.Join(", ", providers) + "."
                 : "Imported '" + saved.GetEffectiveTitle() + "' into SkillHub without syncing it to any AI tool."
         }, IndentedJson);
+    }
+
+    /// <summary>Imported skills without tags, with a one-line suggestion the assistant may pass on (offer, never act unasked).</summary>
+    internal static (IReadOnlyList<string> Skills, string Hint)? UntaggedImportHint(IEnumerable<CanonicalSkillModel> imported)
+    {
+        var untagged = imported.Where(skill => skill.Tags.Count == 0).Select(skill => skill.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (untagged.Count == 0) return null;
+        return (untagged, "These imported skills have no tags. Offer the user, in one short sentence, to tag them with manage_tags, " +
+            "reusing existing tags from list_tags before inventing new ones.");
     }
 
     private async Task<string> ExecuteCheckUpdateAsync(CancellationToken ct)
