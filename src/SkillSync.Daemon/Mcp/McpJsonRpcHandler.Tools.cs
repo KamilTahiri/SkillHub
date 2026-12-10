@@ -594,11 +594,20 @@ public sealed partial class McpJsonRpcHandler
         {
             throw new ArgumentException("Invalid plan_id.");
         }
+        var placement = ReadImportPlacement(args);
         var request = new SkillImportApplyRequest(args["revision"]!.GetValue<string>(), args["name"]?.GetValue<string>(),
-            ReadStringList(args["providers"]));
+            ReadStringList(args["providers"]), placement.Scope, placement.Tags);
         var model = await _importer.ApplyImportAsync(id, request, ct).ConfigureAwait(false);
-        var untagged = UntaggedImportHint([model]);
-        return JsonSerializer.Serialize(new { model.Name, model.Revision, model.Destinations, untagged = untagged?.Skills, tag_hint = untagged?.Hint }, StructuredJson);
+        var report = new Dictionary<string, object?>
+        {
+            ["name"] = model.Name,
+            ["revision"] = model.Revision,
+            ["destinations"] = model.Destinations
+        };
+        foreach (var (key, value) in await CompleteImportPlacementAsync([model.Name], placement, appliedAtImport: true, ct).ConfigureAwait(false))
+            report[key] = value;
+        AddUntaggedHint(report, model.Name);
+        return SerializeReport(report, StructuredJson);
     }
 
     /// <summary>Tier-1 AI tools found on this PC: what an import syncs to unless the caller says otherwise.</summary>
@@ -614,16 +623,25 @@ public sealed partial class McpJsonRpcHandler
         var confirmScripts = args["confirm_scripts"]?.GetValue<bool>() ?? false;
         var requested = ReadStringList(args["providers"]);
         IReadOnlyList<string> providers = !autoSync ? [] : requested.Count > 0 ? requested : DetectedDefaultProviders();
+        // Validated before anything is downloaded, so a wrong project or tag never leaves a half-placed import behind.
+        var placement = ReadImportPlacement(args);
+        var global = (placement.Scope ?? CanonicalSkillModel.ScopeGlobal) == CanonicalSkillModel.ScopeGlobal;
 
         if (source.Trim().StartsWith("local/", StringComparison.OrdinalIgnoreCase))
         {
             var local = await _importer.ImportAsync(new SkillImportRequest(Source: source, RawMarkdown: null, FileName: null), ct).ConfigureAwait(false);
-            return JsonSerializer.Serialize(new
+            var names = local.Skills.Select(skill => skill.Name).ToList();
+            var localReport = new Dictionary<string, object?>
             {
-                status = "imported", imported_count = local.ImportedCount,
-                skills = local.Skills.Select(s => new { name = s.Name, title = s.GetEffectiveTitle() }), message = local.Message,
-                untagged = UntaggedImportHint(local.Skills)?.Skills, tag_hint = UntaggedImportHint(local.Skills)?.Hint
-            }, IndentedJson);
+                ["status"] = "imported",
+                ["imported_count"] = local.ImportedCount,
+                ["skills"] = local.Skills.Select(s => new { name = s.Name, title = s.GetEffectiveTitle() }).ToList(),
+                ["message"] = local.Message
+            };
+            foreach (var (key, value) in await CompleteImportPlacementAsync(names, placement, appliedAtImport: false, ct).ConfigureAwait(false))
+                localReport[key] = value;
+            AddUntaggedHint(localReport, names.ToArray());
+            return SerializeReport(localReport, IndentedJson);
         }
 
         var plan = await _importer.PrepareImportAsync(new SkillImportSelection(Source: source), ct).ConfigureAwait(false);
@@ -634,10 +652,14 @@ public sealed partial class McpJsonRpcHandler
             // Hands-free confirmation: the assistant asks in chat, then calls again with confirm_scripts: true.
             var starsText = stars is { } count ? " (★ " + count.ToString("N0", System.Globalization.CultureInfo.InvariantCulture) + " stars)" : string.Empty;
             var risky = scripts.SelectMany(script => script.Concerns).Distinct().Take(5).ToArray();
+            var where = placement.Projects.Count > 0
+                ? " as Project-only for " + string.Join(", ", placement.Projects.Select(project => project.Label))
+                : !global ? " with scope " + placement.Scope
+                : providers.Count > 0 ? " and sync it to " + string.Join(", ", providers) : string.Empty;
             var question = "This skill from " + (plan.Repository ?? source) + starsText + " contains " + scripts.Count +
                 " item(s) an agent may run: " + string.Join(", ", scripts.Take(8).Select(script => script.Path)) +
                 (risky.Length > 0 ? " (risky patterns: " + string.Join("; ", risky) + ")" : string.Empty) +
-                ". Do you want me to import it" + (providers.Count > 0 ? " and sync it to " + string.Join(", ", providers) : string.Empty) + " anyway?";
+                ". Do you want me to import it" + where + " anyway?";
             return JsonSerializer.Serialize(new
             {
                 status = "needs_confirmation",
@@ -648,37 +670,59 @@ public sealed partial class McpJsonRpcHandler
                 license = plan.License,
                 revision = plan.Revision,
                 scripts = scripts.Select(script => new { path = script.Path, language = script.Language, risk_flags = script.Concerns }),
-                would_sync_to = providers,
+                would_sync_to = global ? providers : [],
+                would_apply = placement.Describe(),
                 ask_user = question,
-                next_step = "If the user agrees, call import_community_skill again with the same source and confirm_scripts: true."
+                next_step = "If the user agrees, call import_community_skill again with the same source, scope, projects and tags, and confirm_scripts: true."
             }, StructuredJson);
         }
         var saved = await _importer.ApplyImportAsync(plan.PlanId,
-            new SkillImportApplyRequest(plan.Revision, args["name"]?.GetValue<string>(), providers), ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new
+            new SkillImportApplyRequest(plan.Revision, args["name"]?.GetValue<string>(), providers, placement.Scope, placement.Tags), ct).ConfigureAwait(false);
+        var report = new Dictionary<string, object?>
         {
-            status = "imported",
-            imported_count = 1,
-            skills = new[] { new { name = saved.Name, title = saved.GetEffectiveTitle(), origin = saved.OriginProvider } },
-            synced_to = providers,
-            repository = plan.Repository,
-            stars,
-            revision = plan.Revision,
-            untagged = UntaggedImportHint([saved])?.Skills,
-            tag_hint = UntaggedImportHint([saved])?.Hint,
-            message = providers.Count > 0
-                ? "Imported '" + saved.GetEffectiveTitle() + "' and synced it to " + string.Join(", ", providers) + "."
-                : "Imported '" + saved.GetEffectiveTitle() + "' into SkillHub without syncing it to any AI tool."
-        }, IndentedJson);
+            ["status"] = "imported",
+            ["imported_count"] = 1,
+            ["skills"] = new[] { new { name = saved.Name, title = saved.GetEffectiveTitle(), origin = saved.OriginProvider } },
+            // Scope decides delivery: a Project-only skill keeps its provider choices for later but reaches no global folder.
+            ["synced_to"] = saved.Scope == CanonicalSkillModel.ScopeGlobal ? providers : Array.Empty<string>(),
+            ["repository"] = plan.Repository,
+            ["stars"] = stars,
+            ["revision"] = plan.Revision
+        };
+        var placed = await CompleteImportPlacementAsync([saved.Name], placement, appliedAtImport: true, ct).ConfigureAwait(false);
+        foreach (var (key, value) in placed) report[key] = value;
+        var title = saved.GetEffectiveTitle();
+        report["message"] = saved.Scope switch
+        {
+            CanonicalSkillModel.ScopeProject => "Imported '" + title + "' as Project-only" +
+                (placement.Projects.Count > 0 ? " for " + string.Join(", ", placement.Projects.Select(project => project.Label)) : string.Empty) + ".",
+            CanonicalSkillModel.ScopeOff => "Imported '" + title + "' with scope off: it is not delivered to any AI tool.",
+            _ => providers.Count > 0
+                ? "Imported '" + title + "' and synced it to " + string.Join(", ", providers) + "."
+                : "Imported '" + title + "' into SkillHub without syncing it to any AI tool."
+        };
+        AddUntaggedHint(report, saved.Name);
+        return SerializeReport(report, IndentedJson);
     }
 
-    /// <summary>Imported skills without tags, with a one-line suggestion the assistant may pass on (offer, never act unasked).</summary>
+    private void AddUntaggedHint(Dictionary<string, object?> report, params string[] names)
+    {
+        var hint = UntaggedImportHint(names.Select(name => _syncEngine.GetSkill(name)).OfType<CanonicalSkillModel>());
+        report["untagged"] = hint?.Skills;
+        report["tag_hint"] = hint?.Hint;
+    }
+
+    private static string SerializeReport(Dictionary<string, object?> report, JsonSerializerOptions options) =>
+        JsonSerializer.Serialize(report.Where(pair => pair.Value is not null).ToDictionary(pair => pair.Key, pair => pair.Value), options);
+
+    /// <summary>Imported skills without tags, with the one-line rule the assistant follows: reuse fitting tags directly, ask only before inventing one.</summary>
     internal static (IReadOnlyList<string> Skills, string Hint)? UntaggedImportHint(IEnumerable<CanonicalSkillModel> imported)
     {
         var untagged = imported.Where(skill => skill.Tags.Count == 0).Select(skill => skill.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if (untagged.Count == 0) return null;
-        return (untagged, "These imported skills have no tags. Offer the user, in one short sentence, to tag them with manage_tags, " +
-            "reusing existing tags from list_tags before inventing new ones.");
+        return (untagged, "These imported skills have no tags. Check list_tags: when existing tags clearly fit, add them right away with " +
+            "manage_tags (action add) and mention it in one line; ask the user only before inventing a brand-new tag. " +
+            "Next time pass tags in the import call itself.");
     }
 
     private async Task<string> ExecuteCheckUpdateAsync(CancellationToken ct)

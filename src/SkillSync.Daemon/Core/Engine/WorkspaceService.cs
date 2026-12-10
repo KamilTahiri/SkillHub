@@ -645,6 +645,9 @@ public sealed partial class WorkspaceService : IDisposable
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return "unreadable"; }
     }
 
+    /// <summary>Checks that a folder could become a project (exists, not a drive, the user folder or an AI tool folder) without registering it.</summary>
+    public string CheckProjectPath(string path) => ValidateProjectPath(path);
+
     private string ValidateProjectPath(string path, bool mustExist = true)
     {
         if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("Choose a project folder.");

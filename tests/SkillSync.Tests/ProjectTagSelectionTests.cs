@@ -163,7 +163,7 @@ public sealed class ProjectTagSelectionTests : IDisposable
         Assert.Contains("set_project_skills also takes tags or sources", instructions);
 
         var bootstrap = BootstrapManager.CreateBootstrapSkillModel(continuousLearning: false).InstructionsMarkdown;
-        Assert.Contains("11. **TAG HYGIENE", bootstrap);
+        Assert.Contains("12. **TAG HYGIENE", bootstrap);
         Assert.Contains("Reuse existing tags first", bootstrap);
         Assert.Contains("always pass 1–3 short, lowercase tags", bootstrap);
         Assert.Contains("leave `tags` out for minor edits", bootstrap);

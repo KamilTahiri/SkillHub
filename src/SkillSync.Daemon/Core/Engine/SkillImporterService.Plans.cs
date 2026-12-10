@@ -21,7 +21,13 @@ public sealed record SkillImportPlan(Guid PlanId, string Revision, string Source
     string? ExistingName = null,
     IReadOnlyList<ScriptFinding>? Scripts = null);
 
-public sealed record SkillImportApplyRequest(string Revision, string? Name, IReadOnlyList<string>? Providers);
+/// <summary>
+/// Applies a reviewed import. <paramref name="Scope"/> (global, project or off; null keeps the imported default, global) and
+/// <paramref name="Tags"/> (added to the skill's own tags) are part of the first write, so a Project-only import never
+/// reaches the tools' global folders, not even briefly.
+/// </summary>
+public sealed record SkillImportApplyRequest(string Revision, string? Name, IReadOnlyList<string>? Providers,
+    string? Scope = null, IReadOnlyList<string>? Tags = null);
 public sealed class CommunitySourceException(string message, int statusCode) : InvalidOperationException(message)
 {
     public int StatusCode { get; } = statusCode;
@@ -149,6 +155,9 @@ public sealed partial class SkillImporterService
             {
                 model.SetEnabledFor(provider, enabled.Contains(provider.ToString()));
             }
+            if (request.Scope is not null) model.Scope = CanonicalSkillModel.NormalizeScope(request.Scope);
+            if (request.Tags is { Count: > 0 } tags)
+                model.Tags = model.Tags.Concat(tags.Select(SyncEngine.NormalizeTag)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             var saved = await _engine.CreateSkillAsync(model, "webui:reviewed-import", ct).ConfigureAwait(false);
             lock (_plansLock)
             {

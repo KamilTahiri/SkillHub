@@ -455,13 +455,16 @@ public static class McpToolDefinitions
               },
               {
                 "name": "apply_skill_import",
-                "description": "Import the reviewed revision. Defaults to a local copy with no provider deployments. If the imported skills have no tags, offer the user in one short sentence to tag them with manage_tags, reusing existing tags from list_tags.",
+                "description": "Import the reviewed revision. Defaults to a local copy with no provider deployments. Place it in the same call: scope, projects and tags (see import_community_skill for how to choose them without asking). The result reports scope, attached_projects, applied_tags, new_tags and global_budget. If it lists untagged skills, add fitting existing tags with manage_tags directly; ask only before inventing a new tag.",
                 "inputSchema": {
                   "type": "object",
                   "properties": {
                     "plan_id": { "type": "string" },
                     "revision": { "type": "string" },
                     "name": { "type": "string" },
+                    "scope": { "type": "string", "enum": ["project", "global", "off"], "description": "Where the skill is delivered. project: Project-only (only the projects listed in projects, 0 always-loaded tokens). global: every chat of every AI tool. off: nowhere. Omitted: project when projects is given, otherwise global (ask the user before a Global import)." },
+                    "projects": { "type": "array", "items": { "type": "string" }, "description": "Projects to attach the skill to in the same call: an id, name or path from list_projects, or the absolute path of a project folder (registered on first use). Without scope this makes the skill Project-only." },
+                    "tags": { "type": "array", "items": { "type": "string" }, "description": "Tags to add, normally existing ones from list_tags. Tags new to the library are reported in new_tags." },
                     "providers": { "type": "array", "items": { "type": "string", "enum": ["claude", "gemini", "codex", "cursor"] } }
                   },
                   "required": ["plan_id", "revision"],
@@ -470,7 +473,7 @@ public static class McpToolDefinitions
               },
               {
                 "name": "import_community_skill",
-                "description": "Imports an open-source skill from GitHub or skills.sh (e.g., 'vercel-labs/agent-skills/skills/react-best-practices') into SkillHub and, by default, syncs it to every detected AI tool (Codex, Gemini/Antigravity, Claude) so it works immediately. If the skill ships executable scripts, nothing is imported until confirmed: the response has status 'needs_confirmation' with the script list, risk flags, GitHub stars and installs. Show these to the user, and only after they agree call again with confirm_scripts: true. If the imported skill has no tags (untagged in the result), offer in one short sentence to tag it with manage_tags, reusing existing tags from list_tags.",
+                "description": "Imports an open-source skill from GitHub or skills.sh (e.g., 'vercel-labs/agent-skills/skills/react-best-practices') into SkillHub and, by default, syncs it to every detected AI tool (Codex, Gemini/Antigravity, Claude) so it works immediately. If the skill ships executable scripts, nothing is imported until confirmed: the response has status 'needs_confirmation' with the script list, risk flags, GitHub stars and installs. Show these to the user, and only after they agree call again with confirm_scripts: true. Place the skill in this same call: before importing, check list_projects (or inspect_project_skills for the folder you work in) and list_tags. When the skill clearly belongs to a known project, pass projects (scope then defaults to project, so it is never Global by accident); when existing tags clearly fit, pass them as tags. Do both without asking, then report in one line what was applied. Ask the user first only when project vs. global is genuinely unclear, when no existing tag fits and you would invent a new one, or before importing as Global (especially when global_budget is near or over its threshold). The result reports scope, attached_projects, applied_tags, new_tags and global_budget; if it still lists untagged skills, add fitting existing tags with manage_tags.",
                 "inputSchema": {
                   "type": "object",
                   "properties": {
@@ -481,7 +484,10 @@ public static class McpToolDefinitions
                     "auto_sync": { "type": "boolean", "description": "Sync to the detected AI tools right away (default true). False keeps it in SkillHub only." },
                     "providers": { "type": "array", "items": { "type": "string", "enum": ["claude", "gemini", "codex", "cursor", "copilot", "windsurf"] }, "description": "Exact AI tools to sync to instead of the detected defaults." },
                     "confirm_scripts": { "type": "boolean", "description": "Set to true only after the user agreed to import a skill that contains scripts." },
-                    "name": { "type": "string", "description": "Optional name to save it as." }
+                    "name": { "type": "string", "description": "Optional name to save it as." },
+                    "scope": { "type": "string", "enum": ["project", "global", "off"], "description": "Where the skill is delivered. project: Project-only (only the projects listed in projects, 0 always-loaded tokens). global: every chat of every AI tool. off: nowhere. Omitted: project when projects is given, otherwise global (ask the user before a Global import)." },
+                    "projects": { "type": "array", "items": { "type": "string" }, "description": "Projects to attach the skill to in the same call: an id, name or path from list_projects, or the absolute path of a project folder (registered on first use). Without scope this makes the skill Project-only." },
+                    "tags": { "type": "array", "items": { "type": "string" }, "description": "Tags to add, normally existing ones from list_tags. Tags new to the library are reported in new_tags." }
                   },
                   "required": ["source"],
                   "additionalProperties": false
@@ -605,7 +611,7 @@ public static class McpToolDefinitions
               },
               {
                 "name": "list_tags",
-                "description": "Token-efficient tag audit. Returns every tag with its skill count and skill slugs, each skill's {slug, name, scope, source, tags} (never bodies or companion files), and hygiene issues: untagged skills, near-duplicate tags (spelling, separator, plural, typo, narrower), single-use and unused tags. Fix them with manage_tags. Call it before tagging a new or imported skill so you reuse existing tags. If untagged skills show up while you are already working with SkillHub, briefly offer to tag them; never interrupt unrelated work for it.",
+                "description": "Token-efficient tag audit. Returns every tag with its skill count and skill slugs, each skill's {slug, name, scope, source, tags} (never bodies or companion files), and hygiene issues: untagged skills, near-duplicate tags (spelling, separator, plural, typo, narrower), single-use and unused tags. Fix them with manage_tags. Call it before tagging a new or imported skill so you reuse existing tags: apply clearly fitting existing tags directly, and ask the user only before inventing a new tag. If untagged skills show up while you are already working with SkillHub, briefly offer to tag them; never interrupt unrelated work for it.",
                 "inputSchema": {
                   "type": "object",
                   "properties": {

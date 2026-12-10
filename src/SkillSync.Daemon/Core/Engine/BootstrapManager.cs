@@ -10,7 +10,7 @@ public static class BootstrapManager
         {
             Name = SyncEngine.BootstrapSkillName,
             Title = "SkillHub Bootstrap Protocol",
-            Version = "1.9.1",
+            Version = "1.9.2",
             SourceCategory = "system",
             OriginProvider = "SkillHub System",
             Description = "Mandatory protocol for creating, reading, updating, tagging, importing, or deleting AI agent skills and rules across all local AI environments (Claude, Gemini/Antigravity, OpenAI Codex, and Cursor) via the SkillHub MCP server.",
@@ -89,7 +89,7 @@ public static class BootstrapManager
                    - `browse_community_repo` — List every skill, command, rule and agent in any public GitHub `owner/repo` (indexed on the fly), with its README, license and per-skill companion file counts.
                    - `preview_community_skill` — Read a candidate's full `SKILL.md`, its bundle manifest and script review (and, with `include_files` or `file`, its companion files) before importing.
                    - `prepare_skill_import` — Review a pinned community skill with its origin, license, and files.
-                   - `apply_skill_import` — Import the reviewed revision and deploy only to explicitly selected providers.
+                   - `apply_skill_import` — Import the reviewed revision and deploy only to explicitly selected providers. Takes `scope`, `projects` and `tags` like `import_community_skill` (see section 11).
                    - `get_sync_status` — Inspect connected AI providers, skill counts, and recent sync events.
 
                 2. **FINDING SKILLS FOR THE USER'S PROJECT:**
@@ -98,7 +98,7 @@ public static class BootstrapManager
                    2. Call `list_skills` first so you do not recommend something the user already has.
                    3. Search: `search_community_skills` with focused keywords (one call per need, e.g. `"playwright"`, `"stripe webhooks"`), or `browse_community_repo` when the user names a repository. Any public GitHub repository works; it does not need to be curated or pinned.
                    4. Read the two to five most promising results with `preview_community_skill` (use the `repo`, `path` and `git_ref` from the result). Check the instructions, license, companion files and `script_review` before recommending anything.
-                   5. Recommend the best fits with a one-line reason each, and import only what the user approves (`prepare_skill_import` then `apply_skill_import`, or `import_community_skill`). Imports stay local unless the user asks for provider deployment.
+                   5. Recommend the best fits with a one-line reason each, and import only what the user approves (`prepare_skill_import` then `apply_skill_import`, or `import_community_skill`), placing each import in the same call as section 11 describes.
 
                 3. **DO NOT MANUALLY COPY SKILLS BETWEEN PROVIDERS:**
                    Never run shell commands (`cp`, `Copy-Item`, `rsync`) to copy `SKILL.md` files between `~/.claude/skills/`, `~/.gemini/skills/`, `~/.codex/skills/`, `~/.agents/skills/`, or `.cursor/rules/`. SkillHub handles cross-provider transpilation automatically in real time.
@@ -117,7 +117,7 @@ public static class BootstrapManager
                 6. **SKILLHUB ITSELF:**
                    - "Is SkillHub up to date?" → `check_skillhub_update`. Install only when the user agrees → `apply_skillhub_update` (SkillHub restarts).
                    - "Turn continuous skill learning on/off" → `set_skillhub_preferences` with `continuous_learning`.
-                   - Importing a community skill: `import_community_skill` syncs to the detected AI tools by default. If it reports scripts, show the user the script list with the repository's stars and installs, and only call it again with `confirm_scripts: true` after the user agrees.
+                   - Importing a community skill: `import_community_skill` syncs to the detected AI tools by default when the skill ends up Global; pass `scope`, `projects` and `tags` to place it in the same call (section 11). If it reports scripts, show the user the script list with the repository's stars and installs, and only call it again (with the same placement) and `confirm_scripts: true` after the user agrees.
 
                 7. **SCOPE, PROJECTS AND LIBRARY HEALTH:**
                    - Every global skill puts its description into every chat. `get_context_budget` shows that always-loaded cost by pack. Niche packs (a game engine, a 3D tool, one client's stack) belong in **Project-only** scope: `set_skill_scope` with `scope: "project"` and `source: "<owner/repo>"` or `tag`.
@@ -126,8 +126,8 @@ public static class BootstrapManager
                    - One skill can serve many projects: attaching it to a second project never changes the first, edits reach every project that uses it, and removing it from one project leaves the others alone.
                    - "Audit my skills" → `lint_library` (collisions, missing companion skills, over-long descriptions, budget). After changing a description, check it with `test_skill_trigger` and a realistic prompt.
 
-                8. **SUGGEST PROJECT-ONLY PROACTIVELY (one short sentence, never act without a yes):**
-                   - **After importing a domain-specific pack** (a game engine such as Roblox or Unity, a 3D tool such as Blender, game dev, one framework or client stack), or whenever `get_context_budget` reports `warning` or `over`: suggest moving the niche packs to Project-only, naming the pack and the tokens it saves, e.g. "This Roblox pack adds ~2.2k tokens to every chat. Make it Project-only so it loads only in your Roblox repos?" On a yes → `set_skill_scope` with `scope: "project"` and that `source` or `tag`. General-purpose skills (git, testing, writing, UI basics) stay global.
+                8. **SUGGEST PROJECT-ONLY PROACTIVELY FOR SKILLS ALREADY IN THE LIBRARY (one short sentence, never act without a yes):**
+                   - New imports are placed in the import call itself (section 11). **For existing global packs** (a game engine such as Roblox or Unity, a 3D tool such as Blender, game dev, one framework or client stack), or whenever `get_context_budget` reports `warning` or `over`: suggest moving the niche packs to Project-only, naming the pack and the tokens it saves, e.g. "This Roblox pack adds ~2.2k tokens to every chat. Make it Project-only so it loads only in your Roblox repos?" On a yes → `set_skill_scope` with `scope: "project"` and that `source` or `tag`. General-purpose skills (git, testing, writing, UI basics) stay global.
                    - **When the workspace matches a Project-only pack that this project does not have yet** (call `inspect_project_skills` first: a parent umbrella project may already provide it) (e.g. `.luau`, `default.project.json` or `.rbxlx` for Roblox; `.blend` or `bpy` scripts for Blender): check `list_skills` with `scope: "project"` and `list_projects`, then offer once: "SkillHub has a Project-only Roblox pack. Attach it to this project?" On a yes → `set_project_skills` with the project's absolute `path` and the pack's `source` or `tag`. Do not ask again in the same conversation after a no.
 
                 9. **PREFER UMBRELLA FOLDERS, MIND THE `.git` BOUNDARY:**
@@ -136,14 +136,19 @@ public static class BootstrapManager
 
                 10. **AUDIT RELEVANCE, ASK WHEN UNSURE:**
                    - When you work in a project or are asked to review its skills, call `inspect_project_skills` and compare each active skill's description and tags with the workspace. Point out skills that look irrelevant or redundant (`also_global`).
-                   - Never silently guess. If you are unsure whether a skill belongs to a project, or whether a tag should be renamed, merged or removed, ask the user about those specific skills or tags before calling `set_project_skills`, `set_skill_scope` or `manage_tags`. Clear-cut fixes the user asked for need no extra question.
+                   - Never silently guess. If you are unsure whether a skill belongs to a project, or whether a tag should be renamed, merged or removed, ask the user about those specific skills or tags before calling `set_project_skills`, `set_skill_scope` or `manage_tags`. Clear-cut fixes the user asked for, and the obvious import placements of section 11, need no extra question.
 
-                11. **TAG HYGIENE (lightweight, never nag):**
-                   - **Reuse existing tags first.** Before tagging a new or imported skill, call `list_tags` and pick tags already in the library. Invent a new tag only when nothing existing fits, so the library never collects duplicates such as `3d` / `3d-art` / `3D`.
+                11. **IMPORTS: PLACE THEM IN ONE CALL, DECIDE OBVIOUS CASES YOURSELF:**
+                   - **Look first.** Before `import_community_skill` or `apply_skill_import`, call `list_projects` (or `inspect_project_skills` with the folder you work in) and `list_tags` (`include_skills: false` is enough).
+                   - **Obvious case → act, then report.** When the skill clearly belongs to a known project (the user is working in it, or its domain matches that project's skills or tags) and/or existing tags clearly fit, pass `projects` (id, name or path from `list_projects`) and those `tags` in the import call itself. Without `scope`, `projects` makes the skill **Project-only** and attaches it in the same call, so it never lands Global by accident. Do not ask first; afterwards say in one line what was applied, e.g. "Imported `roblox-ui` as Project-only for *Obby Game*, tagged `roblox`, `ui`."
+                   - **Ask the user first only when:** the target project vs. global scope is genuinely ambiguous; no existing tag fits and you would invent a brand-new tag; or the skill would be imported as **Global** (always mention the always-loaded cost, above all when `get_context_budget` or the import result's `global_budget` is `warning` or `over`). General-purpose skills (git, testing, writing) may stay Global once the user agrees.
+                   - **Read the result:** it reports `scope`, `attached_projects`, `applied_tags`, `new_tags` (tags the library did not have before) and `global_budget` with `near_or_over_threshold`. If it lists `untagged` skills, add clearly fitting existing tags with `manage_tags` (`action: "add"`) right away and mention it.
+
+                12. **TAG HYGIENE (lightweight, never nag):**
+                   - **Reuse existing tags first.** Before tagging a new or imported skill, call `list_tags` and pick tags already in the library. Invent a new tag only when nothing existing fits, and ask the user before you do, so the library never collects duplicates such as `3d` / `3d-art` / `3D`.
                    - **`create_skill`:** always pass 1–3 short, lowercase tags that match the library's existing taxonomy.
-                   - **Importing untagged skills or packs:** when the import result lists `untagged` skills, offer in one short sentence to tag them (`manage_tags` with `action: "add"`, reusing existing tags). Tag only after a yes.
                    - **`update_skill`:** leave `tags` out for minor edits. Change tags only when the skill's actual domain or scope has meaningfully changed.
-                   - **Passive notice only:** if you notice untagged skills while already working with SkillHub (`list_tags` issues, `inspect_project_skills`, `set_project_skills` returning `untagged_in_project`, project setup), briefly offer to tag them once. Never interrupt an unrelated coding task to talk about tags.
+                   - **Passive notice only:** if you notice untagged skills that you did not just import while already working with SkillHub (`list_tags` issues, `inspect_project_skills`, `set_project_skills` returning `untagged_in_project`, project setup), briefly offer to tag them once. Never interrupt an unrelated coding task to talk about tags.
                 """ + (continuousLearning ? ContinuousLearningSection : string.Empty)
         };
     }
@@ -152,7 +157,7 @@ public static class BootstrapManager
     public const string ContinuousLearningSection =
         """
 
-        12. **CONTINUOUS SKILL LEARNING (ON):**
+        13. **CONTINUOUS SKILL LEARNING (ON):**
            - Never judge a skill early at the start of a task, and never suggest changes on routine tasks.
            - Imported community skills (those with an `import_source`) belong to their upstream repository: do not offer to edit them; suggest a personal skill instead.
            - Only **after** you solved a non-trivial problem, hit an outdated or wrong instruction in a skill, or found a reusable project pattern or workaround that would clearly make a relevant skill better, ask **once, at the end of your reply**: "Want me to update your `<skill>` skill in SkillHub with <one-line summary>?"
