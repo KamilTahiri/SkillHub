@@ -112,7 +112,7 @@ public static class McpToolDefinitions
               },
               {
                 "name": "get_skill",
-                "description": "Retrieves the full canonical metadata, provider-specific configurations, Markdown instructions, and list of bundled script/resource files for a specific skill.",
+                "description": "Retrieves the full canonical metadata, provider-specific configurations, Markdown instructions, and list of bundled script/resource files for a specific skill. Also returns content_hash: pass it as update_skill's expected_hash so a concurrent edit by another agent is never silently overwritten.",
                 "inputSchema": {
                   "type": "object",
                   "properties": {
@@ -217,7 +217,7 @@ public static class McpToolDefinitions
               },
               {
                 "name": "update_skill",
-                "description": "Updates an existing skill in the canonical SkillHub store and propagates transpiled updates to all enabled AI providers and to every project folder that uses the skill (umbrella subfolders included); it returns once those copies are written, listing them in projects_updated, so never copy skill files into a project by hand. Omitted optional fields preserve their existing canonical values (non-destructive partial update). Leave tags out for minor edits; change them only when the skill's domain or scope really changed, reusing existing tags (list_tags).",
+                "description": "Updates an existing skill in the canonical SkillHub store and propagates transpiled updates to all enabled AI providers and to every project folder that uses the skill (umbrella subfolders included); it returns once those copies are written, listing them in projects_updated, so never copy skill files into a project by hand. Omitted optional fields preserve their existing canonical values (non-destructive partial update). Whenever you have a content_hash from get_skill, create_skill or a previous update_skill, pass it as expected_hash: if another agent changed the skill meanwhile, the call fails with a conflict and writes nothing, and you must call get_skill again, merge your change into the current content and retry with the new content_hash. Leave tags out for minor edits; change them only when the skill's domain or scope really changed, reusing existing tags (list_tags).",
                 "inputSchema": {
                   "type": "object",
                   "properties": {
@@ -267,6 +267,11 @@ public static class McpToolDefinitions
                   "type": "integer",
                   "minimum": 1,
                   "description": "Expected canonical revision from get_skill. Use it for edits based on a previously read document."
+                },
+                "expected_hash": {
+                  "type": "string",
+                  "pattern": "^[0-9a-fA-F]{16,64}$",
+                  "description": "Optional optimistic lock: the content_hash returned by get_skill (or by your last create_skill/update_skill). Pass it whenever you have it. If the skill changed since then, the update is rejected with a conflict and nothing is written; re-read the skill with get_skill, merge, and retry."
                 },
                 "upsert_supporting_files": {
                       "type": "array",

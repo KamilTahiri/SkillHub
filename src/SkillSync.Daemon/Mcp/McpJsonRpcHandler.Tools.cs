@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using SkillSync.Daemon.Core.Engine;
 using SkillSync.Daemon.Core.Models;
+using SkillSync.Daemon.Core.Parsing;
 using SkillSync.Daemon.Watchers;
 
 namespace SkillSync.Daemon.Mcp;
@@ -81,6 +82,7 @@ public sealed partial class McpJsonRpcHandler
             supporting_file_paths = skill.SupportingFiles.Keys.OrderBy(k => k, StringComparer.Ordinal).ToList(),
             supporting_files = includeFiles ? skill.SupportingFiles : null,
             revision = skill.Revision,
+            content_hash = ContentHasher.ComputeContentHash(skill),
             catalog_id = skill.CatalogId,
             destinations = skill.Destinations
         };
@@ -156,6 +158,8 @@ public sealed partial class McpJsonRpcHandler
         {
             status = "created",
             name = created.Name,
+            revision = created.Revision,
+            content_hash = ContentHasher.ComputeContentHash(created),
             message = $"Skill '{created.Name}' created in canonical store and synced to all enabled AI providers."
         }, IndentedJson);
     }
@@ -235,11 +239,13 @@ public sealed partial class McpJsonRpcHandler
                     updated.SupportingFiles.Remove(cleanRel);
                 }
             }
-        }, "mcp:update_skill", ct, args["revision"]?.GetValue<long>()).ConfigureAwait(false);
+        }, "mcp:update_skill", ct, args["revision"]?.GetValue<long>(), args["expected_hash"]?.GetValue<string>()).ConfigureAwait(false);
         return JsonSerializer.Serialize(new
         {
             status = "updated",
             name = saved.Name,
+            revision = saved.Revision,
+            content_hash = ContentHasher.ComputeContentHash(saved),
             message = $"Skill '{saved.Name}' updated non-destructively and synced across providers."
         }, IndentedJson);
     }

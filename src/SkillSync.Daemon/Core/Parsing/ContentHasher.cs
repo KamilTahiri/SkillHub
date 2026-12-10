@@ -57,6 +57,25 @@ public static class ContentHasher
         _ => element
     };
 
+    /// <summary>Length of the short content hash MCP tools return for optimistic locking (64 bits of the semantic hash).</summary>
+    public const int ContentHashLength = 16;
+
+    /// <summary>
+    /// The short fingerprint an agent passes back as update_skill's expected_hash: a prefix of the semantic hash, so it
+    /// changes with every canonical edit (body, metadata, targets, bundle files) and never with formatting alone.
+    /// </summary>
+    public static string ComputeContentHash(CanonicalSkillModel model) => ComputeSemanticHash(model)[..ContentHashLength];
+
+    /// <summary>
+    /// Whether an agent's expected_hash still describes the skill. The short form and the full semantic hash are both
+    /// accepted; anything shorter than the short form never matches, so a truncated value cannot pass by accident.
+    /// </summary>
+    public static bool MatchesContentHash(CanonicalSkillModel model, string expected)
+    {
+        var value = expected.Trim().ToLowerInvariant();
+        return value.Length >= ContentHashLength && ComputeSemanticHash(model).StartsWith(value, StringComparison.Ordinal);
+    }
+
     public static string ComputeSemanticHash(CanonicalSkillModel model)
     {
         var canonicalProjection = new

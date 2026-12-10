@@ -10,7 +10,7 @@ public static class BootstrapManager
         {
             Name = SyncEngine.BootstrapSkillName,
             Title = "SkillHub Bootstrap Protocol",
-            Version = "1.9.0",
+            Version = "1.9.1",
             SourceCategory = "system",
             OriginProvider = "SkillHub System",
             Description = "Mandatory protocol for creating, reading, updating, tagging, importing, or deleting AI agent skills and rules across all local AI environments (Claude, Gemini/Antigravity, OpenAI Codex, and Cursor) via the SkillHub MCP server.",
@@ -80,7 +80,7 @@ public static class BootstrapManager
                    - `list_skills` — Check existing skills (supports `category`: `"user"`, `"synced"`, `"template"`, `"system"`).
                    - `get_skill` — Read the full canonical skill definition (including cross-provider metadata and bundled scripts).
                    - `create_skill` — Create a new skill once in the canonical store; SkillHub automatically transpiles and distributes it to Claude, Gemini, Codex, and Cursor.
-                   - `update_skill` — Modify an existing skill without losing provider-specific metadata (`allowed_tools`, `cursor_globs`, `when_to_use`, `summary_short`).
+                   - `update_skill` — Modify an existing skill without losing provider-specific metadata (`allowed_tools`, `cursor_globs`, `when_to_use`, `summary_short`). Pass the `content_hash` from your last `get_skill` as `expected_hash`; on a conflict another agent changed the skill, so call `get_skill` again, merge, and retry instead of overwriting.
                    - `delete_skill` — Cleanly remove a skill from all providers simultaneously.
                    - `list_tags` — Token-efficient tag audit: tags with counts and slugs, each skill's `{slug, name, scope, source, tags}` and hygiene issues (untagged, near-duplicates, single-use, unused). Never read skill bodies to work on tags.
                    - `manage_tags` — Batch tag edits without resending Markdown: `add`/`remove` on several skills, `rename`, `merge` (`from` → `into`), `delete`. (`manage_skill_tags` remains for single-skill edits, custom tags and undo.)

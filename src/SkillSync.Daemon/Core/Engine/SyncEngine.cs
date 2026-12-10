@@ -342,18 +342,27 @@ public sealed partial class SyncEngine : IAsyncDisposable
     }
 
     public Task<CanonicalSkillModel> EditSkillAsync(string name, Action<CanonicalSkillModel> patch,
-        string originator, CancellationToken ct = default, long? expectedRevision = null)
+        string originator, CancellationToken ct = default, long? expectedRevision = null, string? expectedHash = null)
     {
         var slug = RequireSlug(name);
         return RunAsync(async () =>
         {
             ProtectSystemSkill(slug, originator);
+            // Runs on the single writer queue and reads the canonical files from disk, so the checks below compare against
+            // exactly what this edit replaces: no other SkillHub write can land between the check and the save.
             var current = await LoadCurrentAsync(slug, GetEntry(slug)).ConfigureAwait(false)
                 ?? throw new KeyNotFoundException($"Managed skill '{slug}' was not found.");
             ProtectSystemCategory(current, originator);
             if (expectedRevision is not null && expectedRevision != current.Revision)
             {
                 throw new SkillConflictException($"Skill '{slug}' changed since it was opened.");
+            }
+            if (!string.IsNullOrWhiteSpace(expectedHash) && !ContentHasher.MatchesContentHash(current, expectedHash))
+            {
+                throw new SkillConflictException(
+                    $"Conflict: skill '{slug}' was changed by someone else since you read it (expected_hash '{expectedHash.Trim()}', " +
+                    $"current content_hash '{ContentHasher.ComputeContentHash(current)}'). Nothing was written. Call get_skill " +
+                    "again, merge your changes into the current content, then retry update_skill with the new content_hash.");
             }
 
             patch(current);
