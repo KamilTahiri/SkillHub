@@ -44,9 +44,9 @@ public sealed class LibraryScopeAndProjectsTests : IDisposable
         return JsonNode.Parse(text)!;
     }
 
-    private static async Task<McpJsonRpcHandler> Initialized(SyncEngine engine)
+    private static async Task<McpJsonRpcHandler> Initialized(SyncEngine engine, WorkspaceService? workspaces = null)
     {
-        var rpc = new McpJsonRpcHandler(engine, null, engine.Discovery);
+        var rpc = new McpJsonRpcHandler(engine, null, engine.Discovery, workspaces);
         await rpc.ProcessMessageAsync("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}""");
         return rpc;
     }
@@ -160,7 +160,9 @@ public sealed class LibraryScopeAndProjectsTests : IDisposable
         await engine.CreateSkillAsync(Skill("roblox-audio", "Roblox sound design", "acme/roblox"), "test");
         await engine.CreateSkillAsync(Skill("chat-handoff", "Prepare a handoff for a new chat"), "test");
         await engine.SynchronizeAllAsync();
-        var rpc = await Initialized(engine);
+        // One WorkspaceService, as in the app: a second instance would reproject from its own cached record after removal.
+        using var workspaces = new WorkspaceService(engine, engine.Discovery);
+        var rpc = await Initialized(engine, workspaces);
 
         // Without make_project_only the pack stays Global: highest scope wins, so it is served from the global folders,
         // reported as also_global, and no duplicate copy is written into the project.
@@ -190,7 +192,6 @@ public sealed class LibraryScopeAndProjectsTests : IDisposable
 
         // Off skills are not written; keep_local false removes the exclude block; removing the project cleans up.
         await engine.SetScopeAsync(["roblox-audio"], "off", "test");
-        var workspaces = new WorkspaceService(engine, engine.Discovery);
         var id = workspaces.FindByPath(project)!.Id;
         var status = await workspaces.SyncAsync(id);
         Assert.False(File.Exists(Path.Combine(project, ".claude", "skills", "roblox-audio", "SKILL.md")));
