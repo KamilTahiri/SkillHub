@@ -202,7 +202,8 @@ public sealed partial class SyncEngine
             copies == 0 ? "Every installed tool already has every skill: no new copies are written."
                 : $"Write {copies} missing cop{(copies == 1 ? "y" : "ies")} so each installed tool has the same skills.",
             bootstrapTools.Length == 0 ? "No AI tool was found yet, so nothing else is written."
-                : $"Add the 00-skillhub-bootstrap skill (how agents use SkillHub) to {string.Join(", ", bootstrapTools)}.",
+                // SkillHub's own skill costs always-loaded tokens too: say how many, since the inspected budget does not include it yet.
+                : $"Add the 00-skillhub-bootstrap skill (how agents use SkillHub, about {ContextBudget.SkillTokens(BootstrapManager.CreateBootstrapSkillModel())} always-loaded tokens) to {string.Join(", ", bootstrapTools)}.",
             "Existing files are never deleted or overwritten: copies that differ wait for your review."
         };
         if (reviews > 0) steps.Add($"{reviews} cop{(reviews == 1 ? "y differs" : "ies differ")} from the copy SkillHub keeps and will be listed for review.");

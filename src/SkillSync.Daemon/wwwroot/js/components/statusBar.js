@@ -72,7 +72,7 @@ export function createSettings(root, app) {
       const provider = app.snapshot.providers.find(item => item.provider === id);
       // Cursor and Copilot load the Claude and Codex folders: a skill reaches them when it is synced to one of those.
       const via = id in READERS ? provider?.reads_from ?? [] : [id];
-      const synced = skills.filter(skill => via.some(source => skill.synced.includes(source))).length;
+      const synced = skills.filter(skill => via.some(source => skill.synced.includes(source) || skill.originals.includes(source))).length;
       const issues = skills.filter(skill => via.some(source => skill.issues.includes(source))).length;
       const rank = items.some(item => item.client.is_registered) ? 0
         : items.some(item => item.available) || provider?.is_installed ? 1 : 2;

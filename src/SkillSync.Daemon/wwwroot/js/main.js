@@ -312,7 +312,7 @@ providerButton.addEventListener('click', () => {
   const rows = Object.entries(PROVIDERS).map(([id, label]) => {
     const provider = snapshot.providers.find(item => item.provider === id);
     const detected = installed.includes(id);
-    const synced = skills.filter(skill => skill.synced.includes(id)).length;
+    const synced = skills.filter(skill => skill.synced.includes(id) || skill.originals.includes(id)).length;
     const issues = skills.filter(skill => skill.issues.includes(id)).length;
     return h('li', { class: 'provider-overview-row' }, h('div', { class: 'provider-overview-name' }, icon(id), h('strong', {}, label)),
       h('p', { class: detected ? 'ok' : 'muted' }, detected ? 'Detected · ' + synced + (synced === 1 ? ' skill synced' : ' skills synced') : 'Not detected',

@@ -18,11 +18,11 @@ public static class BootstrapManager
         {
             Name = SyncEngine.BootstrapSkillName,
             Title = "SkillHub Bootstrap Protocol",
-            Version = "2.0.0",
+            Version = "2.0.1",
             SourceCategory = "system",
             OriginProvider = "SkillHub System",
-            Description = "Rules for managing AI skills through the SkillHub MCP server: creating, editing, tagging, importing, scoping or deleting skills, project skill sets and library audits.",
-            WhenToUse = "Use before any SkillHub tool call that changes skills, tags or projects, before importing a community skill, and when editing files in ~/.claude/skills, ~/.gemini/skills or ~/.agents/skills. Read the full SKILL.md first.",
+            Description = "Rules for SkillHub MCP tools: creating, editing, tagging, importing, scoping or deleting skills, project skill sets and library audits.",
+            WhenToUse = "Use before any SkillHub call that changes skills, tags, projects or imports, and before editing ~/.claude/skills, ~/.gemini/skills or ~/.agents/skills. Read the full SKILL.md first.",
             SummaryShort = "Rules for managing skills through SkillHub's MCP tools; read before changing skills, tags, projects or imports.",
             Tags = ["system", "skillhub", "meta-skill"],
             Targets = new SkillTargetsConfig

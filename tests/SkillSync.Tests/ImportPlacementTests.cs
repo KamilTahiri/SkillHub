@@ -224,7 +224,7 @@ public sealed class ImportPlacementTests : IDisposable
     {
         var bootstrap = BootstrapManager.CreateBootstrapSkillModel();
         var text = bootstrap.InstructionsMarkdown;
-        Assert.Equal("2.0.0", bootstrap.Version);
+        Assert.Equal("2.0.1", bootstrap.Version);
         Assert.Contains("`inspect_projects`", text);
         Assert.Contains("`list_tags`", text);
         Assert.Contains("Do this without asking", text);

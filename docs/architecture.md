@@ -23,6 +23,8 @@ SkillHub is a single .NET 8 Windows process: a WinForms window hosting WebView2,
 - **Non-destructive transpilers.** One canonical skill becomes Claude frontmatter (with `allowed-tools`), Gemini's single-line description or Codex's short summary. An edit arriving from a tool that cannot express some field is merged onto the canonical skill, so that field survives.
 - **Bundles.** Every safe text file in a skill folder (`reference.md`, `scripts/run.py`, `rules/*.md`) travels with the skill. Hidden paths, `node_modules`, virtual environments and binary files are excluded.
 
+- **Adopted originals.** When sync is enabled, a skill found in one tool is copied into the library, but that tool's file stays *provider-owned* (ledger state `external`, not owned): SkillHub writes the other tools' copies and never overwrites the original. The REST and MCP destination payloads mark it `"original": true` (a copy kept after a review instead carries no flag), and the Library shows the tool as present with an *original copy* tooltip.
+
 ## Loop prevention
 
 1. **Pre-registered hash.** Before a temp file is renamed into place, the engine registers its normalized SHA-256 (BOM stripped, CRLF → LF), so the watcher recognizes SkillHub's own write.
@@ -32,6 +34,48 @@ SkillHub is a single .NET 8 Windows process: a WinForms window hosting WebView2,
 ## Projects
 
 `WorkspaceService` writes a project's skill set into its tool folders and keeps a per-project owned-hash ledger in `~/.skillhub/workspaces/<id>.json`. A sync pass compares each desired file with the disk, writes what changed and deletes owned copies that are no longer wanted (unless edited). Project copies can always be regenerated from the library, so they skip the flush-to-disk that canonical writes use, and each folder is checked for reparse points once per pass. A no-change pass over an umbrella with 4,000 copies takes about 2 seconds.
+
+## State files
+
+Everything SkillHub keeps lives under `~/.skillhub` as plain files:
+
+| Path | What it holds |
+|---|---|
+| `skills/<name>/` | The canonical library: `SKILL.md` plus bundle files |
+| `.sync-ledger.json` | Ownership ledger (format v3): per skill and destination, the hash SkillHub last wrote, its state (`synced`, `external`, `conflict`, `missing`, …) and the applied revision |
+| `sync-mode.json` | `inspect` or `active` (see below). A missing file means `active` |
+| `history/<name>/*.json` | 30 revisions per skill |
+| `conflicts/`, `trash/` | Safety backups of replaced copies and deleted skills |
+| `workspaces/<id>.json` | Project and umbrella records with their owned-hash ledgers |
+| `tags.json` | Tags you created that no skill uses yet |
+| `appearance/` | Custom skill badges (never stored in the skill itself) |
+| `cache/github/`, `cache/skills-sh/` | Repository indexes and skills.sh answers (6 hours, served stale when offline) |
+| `github-auth.json` | Optional GitHub token, DPAPI-encrypted |
+| `retired-copies.json` | Copies under folders retired in 2.0 that you had edited (see below) |
+
+## Inspect-only mode
+
+Only the desktop host decides the mode, once (`SyncModeFile.DecideOnFirstLaunch`): an empty home (no ledger, no canonical skills, no project records, no legacy `~/.skillsync`) is recorded as `inspect`, anything else as `active`. A missing mode file means `active`, so tests, the `SkillHub.exe install` command and upgraded installs behave as before.
+
+In `inspect` mode:
+
+- The engine's write queue throws `ReadOnlyModeException`; reads go through a separate read path, and a sync pass only rebuilds the in-memory library from the tool folders.
+- Bootstrap seeding, ledger migration and project writes are skipped.
+- REST calls other than `GET` answer `409` with `code: "read_only"`, except the few the inspect sheet needs (preferences, `sync-mode/enable`, import previews, destination reviews).
+- The six writing MCP tools refuse before validating their arguments; the eight read-only tools keep working.
+- Only SkillHub's own state is written: `sync-mode.json`, UI preferences, caches and the WebView profile.
+
+`EnableSyncAsync` is the only way out. The inspected budget does not include the bootstrap skill (it is not on disk yet), so the *What will sync do?* step names its token cost; once active, it is counted in the `SkillHub system` pack.
+
+## Upgrading from 1.x
+
+2.0 removed the Cursor `.mdc`, Copilot, Windsurf, Cline and Roo Code adapters; Cursor and Copilot now read the Claude and Codex folders. On the first 2.0 start, the ledger migration to v3:
+
+- moves untouched copies SkillHub had written under retired folders to `~/.skillhub/trash/retired-providers-*`,
+- leaves copies you edited in place and lists them in `~/.skillhub/retired-copies.json` and in the `audit` MCP tool,
+- deletes nothing else (`WithdrawRetiredAsync` only touches retired copies).
+
+MCP calls that name only a retired provider fail with a pointer to `claude` or `codex`; calls mixing retired and current providers succeed with `notes`. The 1.x proposals inbox and learning footer are gone; `LearningFooter.Strip` still removes the footer from old copies.
 
 ## Repository layout
 

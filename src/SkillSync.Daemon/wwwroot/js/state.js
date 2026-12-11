@@ -43,6 +43,11 @@ export const destinationLabel = state => ({
   conflict: 'Conflict · needs review', error: 'Deployment failed', external: 'Provider-owned', pending: 'Pending'
 })[state] ?? 'Pending';
 
+/** The reader's line for one destination: an adopted original says so instead of a bare "Provider-owned". */
+export const destinationText = target => target.state === 'external'
+  ? target.original ? 'Original copy · kept untouched by SkillHub' : 'Your version · kept as is by SkillHub'
+  : destinationLabel(target.state);
+
 export function installedProviders(providers) {
   return Object.keys(PROVIDERS).filter(id => providers.some(provider => provider.provider === id && provider.is_installed));
 }
@@ -57,29 +62,37 @@ export function targetIssues(skill, installed) {
         : /[\\/]antigravity[\\/]/i.test(target.path) ? 'Antigravity' : 'Gemini') : PROVIDERS[target.provider] }));
 }
 
+/** Tooltip for a tool that keeps its own copy: the original SkillHub adopted, or a version kept after review. */
+export const originalLabel = (id, original) => (PROVIDER_LABELS[id] ?? id) +
+  (original ? ' — original copy (kept untouched by SkillHub)' : ' — its own copy (kept as is by SkillHub)');
+
 export function deployment(skill, installed) {
   const synced = [];
   const issues = [];
-  if (skill.is_catalog_only) return { key: 'catalog', label: 'Catalog · not synced', synced, issues };
+  // Tools holding a copy SkillHub does not own (state "external"): present and in step, but never overwritten.
+  const originals = [];
+  if (skill.is_catalog_only) return { key: 'catalog', label: 'Catalog · not synced', synced, issues, originals };
   // Inspect-only first launch: the skill was found in a tool folder and is shown, not managed.
   const found = (skill.destinations ?? []).filter(target => target.state === 'found').map(target => target.provider);
-  if (found.length) return { key: 'inspect', label: 'Found in ' + [...new Set(found)].map(id => PROVIDER_LABELS[id] ?? id).join(', ') + ' · read-only', synced, issues };
+  if (found.length) return { key: 'inspect', label: 'Found in ' + [...new Set(found)].map(id => PROVIDER_LABELS[id] ?? id).join(', ') + ' · read-only', synced, issues, originals };
   const enabled = installed.filter(id => isTargetEnabled(skill, id));
   const targets = (skill.destinations ?? []).filter(target => enabled.includes(target.provider));
   for (const id of enabled) {
     const destinations = targets.filter(target => target.provider === id);
     if (destinations.some(target => target.state === 'synced' && target.applied_revision === skill.revision)) synced.push(id);
     if (destinations.some(target => ['error', 'conflict', 'missing'].includes(target.state))) issues.push(id);
+    else if (!synced.includes(id) && destinations.some(target => target.state === 'external')) originals.push(id);
   }
-  if (issues.length) return { key: 'issue', label: 'Needs attention', tone: 'warning', synced, issues };
-  if (synced.length) return { key: 'synced', label: 'Synced', tone: 'ok', synced, issues };
+  const original = id => targets.some(target => target.provider === id && target.state === 'external' && target.original);
+  const result = (key, label, tone) => ({ key, label, tone, synced, issues, originals, original });
+  if (issues.length) return result('issue', 'Needs attention', 'warning');
+  if (synced.length || originals.length) return result('synced', 'Synced', 'ok');
   // Project-only and Off skills are never written to the tools' global folders, so nothing is pending.
-  if (skill.scope === 'project') return { key: 'project', label: 'Project-only · not synced globally', synced, issues };
-  if (skill.scope === 'off') return { key: 'off', label: 'Off · not synced', synced, issues };
+  if (skill.scope === 'project') return result('project', 'Project-only · not synced globally');
+  if (skill.scope === 'off') return result('off', 'Off · not synced');
   if (Object.values(skill.targets ?? {}).every(target => target.enabled === false) || installed.length && !enabled.length)
-    return { key: 'disabled', label: 'Disabled', synced, issues };
-  if (targets.some(target => target.state === 'external')) return { key: 'pending', label: 'Provider-owned', synced, issues };
-  return { key: 'pending', label: installed.length ? targets.length ? 'Pending sync' : 'Not deployed' : 'No providers detected', synced, issues };
+    return result('disabled', 'Disabled');
+  return result('pending', installed.length ? targets.length ? 'Pending sync' : 'Not deployed' : 'No providers detected');
 }
 
 export const BOOTSTRAP_SKILL = '00-skillhub-bootstrap';
@@ -89,7 +102,7 @@ export const isBuiltInProtocol = skill => skill.source_category === 'system' && 
 
 export function inCollection(skill, collection, sync) {
   if (collection === 'all') return skill.source_category !== 'system' || isBuiltInProtocol(skill);
-  if (collection === 'synced') return (skill.source_category !== 'system' || isBuiltInProtocol(skill)) && sync.synced.length > 0;
+  if (collection === 'synced') return (skill.source_category !== 'system' || isBuiltInProtocol(skill)) && (sync.synced.length > 0 || sync.originals?.length > 0);
   if (collection === 'user') return skill.source_category === 'user' || isBuiltInProtocol(skill);
   return skill.source_category === collection;
 }
@@ -100,6 +113,6 @@ export function matchesFilters(skill, filters, sync) {
     ? filters.tags.some(tag => tags.has(tag)) : filters.tags.every(tag => tags.has(tag)));
   return tagMatch &&
     (!filters.origin || skill.origin_provider === filters.origin) &&
-    (!filters.provider || sync.synced.includes(filters.provider) || sync.issues.includes(filters.provider)) &&
+    (!filters.provider || sync.synced.includes(filters.provider) || sync.issues.includes(filters.provider) || sync.originals?.includes(filters.provider)) &&
     (!filters.status || sync.key === filters.status);
 }

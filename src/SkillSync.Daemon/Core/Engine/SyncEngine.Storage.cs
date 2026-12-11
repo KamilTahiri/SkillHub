@@ -334,7 +334,8 @@ public sealed partial class SyncEngine
         copy.SourcePath = _storage.CanonicalPath(model.Name).Replace('\\', '/');
         copy.Destinations = entry.Targets.Values.Where(target => !string.IsNullOrEmpty(target.Provider))
             .OrderBy(target => target.Provider).ThenBy(target => target.Path, SkillPaths.Comparer)
-            .Select(target => new SyncDestinationStatus(target.Provider, target.Path, target.State, target.AppliedRevision, target.Error))
+            .Select(target => new SyncDestinationStatus(target.Provider, target.Path, target.State, target.AppliedRevision, target.Error,
+                Original: target.State == "external" && target.AcknowledgedHash is null))
             .ToArray();
         var previous = _managed.TryGetValue(copy.Name, out var before) ? before.Revision : -1;
         _managed[copy.Name] = copy;

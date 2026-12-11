@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { deployment, installedProviders, destinationLabel, targetIssues, PROVIDERS, skillKey, tagSlug, isTargetEnabled } from '../state.js';
+import { deployment, installedProviders, destinationLabel, destinationText, targetIssues, PROVIDERS, skillKey, tagSlug, isTargetEnabled } from '../state.js';
 import { renderMarkdown, outline } from '../markdown.js';
 import { h, button, heading, panel, disclosure, copy, download, busy, notify, modal, confirmAction, field, errorText, bundleBadge, openReader } from '../ui.js';
 import { showProviderPreview } from './transpilerPreview.js';
@@ -68,7 +68,7 @@ export function createReader(root, app) {
     title.classList.add('with-badge');
     title.prepend(h('button', { type: 'button', class: 'skill-badge-button', 'data-focus-key': 'skill-icon',
       title: 'Change icon', 'aria-label': 'Change icon for ' + (skill.title || skill.name), onclick: () => showIconPicker(app, skill) },
-      skillBadge(skill, appearanceFor(skill, snapshot.appearance), { tint: sync.synced[0] ?? (skill.is_catalog_only ? 'catalog' : skill.source_category), className: 'large' }),
+      skillBadge(skill, appearanceFor(skill, snapshot.appearance), { tint: sync.synced[0] ?? sync.originals[0] ?? (skill.is_catalog_only ? 'catalog' : skill.source_category), className: 'large' }),
       h('span', { class: 'skill-badge-edit', 'aria-hidden': 'true' }, icon('edit'))));
 
     const tags = h('div', { class: 'chips', 'aria-label': 'Skill tags' },
@@ -233,7 +233,7 @@ function destinations(skill, snapshot, change, readOnly) {
     return h('div', { class: 'target-row' }, h('div', {}, h('strong', {}, label),
       provider?.is_installed && targets.length ? targets.map(target => h('div', {},
         h('p', { class: ['missing', 'conflict', 'error'].includes(target.state) ? 'warning' : 'muted' },
-          target.state === 'synced' && target.applied_revision !== skill.revision ? 'Pending current revision' : destinationLabel(target.state)),
+          target.state === 'synced' && target.applied_revision !== skill.revision ? 'Pending current revision' : destinationText(target)),
         h('code', { class: 'path' }, target.path), target.error && h('p', { class: 'error' }, target.error)))
         : h('p', { class: 'muted' }, provider?.is_installed ? enabled ? 'Awaiting deployment' : 'Disabled' : 'Client not detected')),
     h('div', { class: 'actions' }, actions));

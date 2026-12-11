@@ -380,6 +380,12 @@ mark { background: var(--accent-soft); color: var(--text); border-radius: 2px; }
   color: var(--secondary);
 }
 .library-row-status .provider-badge .ui-icon { width: 16px; height: 16px; }
+/* The tool a skill was adopted from: present, marked by a small dot so it reads as "original" next to SkillHub's copies. */
+.library-row-status .provider-badge.original:not(.sync-pill) { position: relative; }
+.library-row-status .provider-badge.original:not(.sync-pill)::after {
+  content: ''; position: absolute; right: 0; bottom: 1px; width: 6px; height: 6px;
+  border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 1.5px var(--surface);
+}
 .library-row .chip { border: 0; background: var(--raised); }
 .library-row-status .warning { color: var(--warn); }
 .reader-tabs {
@@ -2098,6 +2104,7 @@ dialog.onboarding { width: min(640px, calc(100vw - 32px)); padding: 0; }
 .budget-packs, .budget-skills, .audit-list, .trigger-results { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .budget-pack { padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-m); background: var(--panel); }
 .budget-pack details { margin-top: 6px; }
+.budget-system-note { display: block; margin-top: 2px; }
 .budget-share { font-variant-numeric: tabular-nums; color: var(--secondary); }
 .budget-skills { gap: 4px; margin-top: 6px; }
 .budget-skills li { display: grid; grid-template-columns: minmax(0, 1fr) auto 56px; align-items: center; gap: 8px; font-size: .86rem; }

@@ -39,6 +39,9 @@ const allProviders = ['codex', 'gemini', 'claude'];
 const everyProvider = [{ provider: 'canonical', is_installed: true }, ...allProviders.map(provider => ({ provider, is_installed: true, skills_root: '/' + provider }))];
 const everywhere = { ...sample, name: 'everywhere', title: 'Everywhere', tags: [],
   targets: Object.fromEntries(allProviders.map(id => [id, { enabled: true }])), destinations: allProviders.map(id => destination(id, 'synced')) };
+// Adopted after Enable sync: Claude keeps the original (state "external", untouched), SkillHub wrote the Codex and Gemini copies.
+const adopted = { ...everywhere, name: 'adopted', title: 'Adopted', origin_provider: 'Claude',
+  destinations: [{ ...destination('claude', 'external'), original: true }, destination('codex', 'synced'), destination('gemini', 'synced')] };
 const template = { ...sample, name: 'template', catalog_id: 'fixture-template', source_category: 'template',
   is_catalog_only: true, tags: ['workflow'] };
 const system = { ...sample, name: 'bootstrap', source_category: 'system', tags: ['system', 'skillhub', 'meta-skill'] };
@@ -84,7 +87,7 @@ async function fixtureServer() {
         return send({ error: 'SkillHub is in Inspect-only mode.', code: 'read_only' }, 409);
       if (route === '/skills') {
         fixture.reads++;
-        return send([sample, healthy, needsAttention, template, system, ...(fixture.manyProviders ? [everywhere] : [])]);
+        return send([sample, healthy, needsAttention, template, system, ...(fixture.manyProviders ? [everywhere, adopted] : [])]);
       }
       if (route === '/skill-appearance' && req.method === 'POST') {
         fixture.appearanceRequests.push(data);
@@ -1087,6 +1090,14 @@ test('workbench at desktop and docked sizes, with keyboard, themes, Markdown and
         await evaluate('document.activeElement.blur()');
       }
       assert.match(await evaluate('document.querySelector("#provider-overview").title'), /3 AI Providers Connected: .*Claude/);
+
+      // An adopted skill shows the tool it came from (original copy, left untouched) next to the tools SkillHub synced it to.
+      const adoptedRow = await evaluate(`(() => {
+        const status = document.querySelector('[data-control=row-adopted] + div');
+        return { icons: [...status.querySelectorAll('[data-synced-provider]')].map(e => e.dataset.syncedProvider),
+          original: [...status.querySelectorAll('[data-original-provider]')].map(e => e.title), pending: status.querySelector('.result-status')?.textContent ?? null };
+      })()`);
+      assert.deepEqual(adoptedRow, { icons: ['claude', 'codex', 'gemini'], original: ['Claude — original copy (kept untouched by SkillHub)'], pending: null });
 
       // Inspect-only first launch: the sheet shows the budget, findings and the sync preview; nothing is written until Enable sync.
       fixture.manyProviders = false;

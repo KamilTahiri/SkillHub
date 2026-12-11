@@ -134,6 +134,21 @@ public sealed class InspectModeTests : IDisposable
         // The differing Codex copy was not overwritten: it waits for review.
         Assert.Contains("Use Vitest instead.", File.ReadAllText(Path.Combine(_root, ".agents", "skills", "react-testing", "SKILL.md")));
         Assert.Equal(3, preview.SkillsToAdopt);
+        // SkillHub's own skill is never a hidden cost: the preview names its tokens, and the active budget counts it.
+        var bootstrapTokens = ContextBudget.SkillTokens(BootstrapManager.CreateBootstrapSkillModel());
+        Assert.InRange(bootstrapTokens, 1, 90);
+        Assert.Contains(preview.Steps, step => step.Contains($"about {bootstrapTokens} always-loaded tokens", StringComparison.Ordinal));
+        var budget = ContextBudget.Calculate(engine.ListLibraryWithContents());
+        Assert.Equal(bootstrapTokens, Assert.Single(budget.Packs, pack => pack.Kind == "system").Tokens);
+        // The adopted original stays Claude's (never overwritten) and is reported as such, next to the copy SkillHub wrote,
+        // so the Library shows the source tool as present instead of looking unsynced.
+        var adopted = engine.GetSkill("pdf-forms")!.Destinations;
+        var original = Assert.Single(adopted, target => target.Provider == "claude");
+        Assert.Equal("external", original.State);
+        Assert.True(original.Original);
+        Assert.Contains(adopted, target => target.Provider == "codex" && target.State == "synced" && !target.Original);
+        Assert.Contains("\"original\":true", JsonSerializer.Serialize(original));
+        Assert.DoesNotContain("original", JsonSerializer.Serialize(adopted.First(target => target.Provider == "codex")));
         Assert.Null(await engine.EnableSyncAsync());
     }
 

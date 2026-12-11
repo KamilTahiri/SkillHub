@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { COLLECTIONS, PROVIDERS, Latest, deployment, installedProviders, matchesFilters, inCollection, isBuiltInProtocol, skillKey, targetIssues, slugify, tagSlug } from '../state.js';
+import { COLLECTIONS, PROVIDERS, Latest, deployment, originalLabel, installedProviders, matchesFilters, inCollection, isBuiltInProtocol, skillKey, targetIssues, slugify, tagSlug } from '../state.js';
 import { icon, PROVIDER_NAMES } from '../icons.js';
 import { highlighted } from '../markdown.js';
 import { appearanceFor, skillBadge } from '../skillBadge.js';
@@ -200,6 +200,9 @@ export function createLibrary(root, app) {
     scope.value = allScope ? 'all' : 'collection';
   }
 
+  /** Tools a skill reaches: copies SkillHub wrote plus originals it keeps untouched. */
+  const reach = sync => sync.synced.length + sync.originals.length;
+
   function syncFor(skill) {
     if (!health.has(skill)) health.set(skill, deployment(skill, installed));
     return health.get(skill);
@@ -271,7 +274,7 @@ export function createLibrary(root, app) {
     const syncView = collection === 'synced' && !allScope;
     summary.hidden = !syncView || state !== 'ready';
     if (!summary.hidden) {
-      const activeProviders = installed.filter(provider => visible.some(skill => syncFor(skill).synced.includes(provider)));
+      const activeProviders = installed.filter(provider => visible.some(skill => syncFor(skill).synced.includes(provider) || syncFor(skill).originals.includes(provider)));
       const personal = visible.filter(skill => skill.source_category === 'user').length;
       const templates = visible.filter(skill => skill.source_category === 'template').length;
       const enabled = visible.length ? count.textContent + ' actively synced to ' + activeProviders.map(id => SYNC_NAMES[id]).join(', ')
@@ -324,7 +327,7 @@ export function createLibrary(root, app) {
       const severity = skill => syncFor(skill).issues.length ? 0 : syncFor(skill).key === 'pending' ? 1 : 2;
       const ordered = sortOrder === 'name' ? visible : [...visible].sort((a, b) =>
         sortOrder === 'issues' ? severity(a) - severity(b) || (a.title || a.name).localeCompare(b.title || b.name)
-          : sortOrder === 'synced' ? syncFor(b).synced.length - syncFor(a).synced.length || (a.title || a.name).localeCompare(b.title || b.name)
+          : sortOrder === 'synced' ? reach(syncFor(b)) - reach(syncFor(a)) || (a.title || a.name).localeCompare(b.title || b.name)
             : (b.revision ?? 0) - (a.revision ?? 0) || (a.title || a.name).localeCompare(b.title || b.name));
       const libraryRow = skill => {
         const key = skillKey(skill);
@@ -339,7 +342,7 @@ export function createLibrary(root, app) {
             app.read(key);
           } },
           skillBadge(skill, appearanceFor(skill, snapshot.appearance),
-            { tint: sync.synced[0] ?? (skill.is_catalog_only ? 'catalog' : skill.source_category) }),
+            { tint: sync.synced[0] ?? sync.originals[0] ?? (skill.is_catalog_only ? 'catalog' : skill.source_category) }),
           h('span', { class: 'result-title' }, highlighted(skill.title || skill.name, query)),
           h('span', { class: 'result-description' }, highlighted(skill.instruction_match ?? skill.description ?? '', query)),
           h('span', { class: 'result-files' }, bundleBadge(skill.file_count ?? Object.keys(skill.supporting_files ?? {}).length,
@@ -348,15 +351,21 @@ export function createLibrary(root, app) {
             h('span', { class: 'result-meta', title: origin }, origin),
             tags.slice(0, 2).map(tag => h('span', { class: 'chip' }, '#' + tag)),
             tags.length > 2 && h('span', { class: 'chip', title: tags.slice(2).join(', ') }, '+' + (tags.length - 2))));
-        const syncLabel = id => (sync.issues.includes(id) ? 'Partially synced to ' : 'Synced to ') + SYNC_NAMES[id];
+        // The tool a skill was adopted from keeps its original copy: shown as present, with a tooltip saying SkillHub leaves it alone.
+        const syncLabel = id => sync.originals.includes(id) ? originalLabel(id, sync.original(id))
+          : (sync.issues.includes(id) ? 'Partially synced to ' : 'Synced to ') + SYNC_NAMES[id];
+        const present = [...sync.originals, ...sync.synced];
         const providers = h('div', { class: 'result-providers' },
-          cappedList(sync.synced, { max: 3, title: 'Synced to', noun: 'more AI tools',
-            render: id => h('span', { class: 'provider-badge' + (syncView ? ' sync-pill' + (sync.issues.includes(id) ? ' partial' : '') : ''),
-              title: syncLabel(id), 'aria-label': syncLabel(id), 'data-synced-provider': id },
+          cappedList(present, { max: 3, title: 'Synced to', noun: 'more AI tools',
+            render: id => h('span', { class: 'provider-badge' + (syncView ? ' sync-pill' + (sync.issues.includes(id) ? ' partial' : '') : '') +
+                (sync.originals.includes(id) ? ' original' : ''),
+              title: syncLabel(id), 'aria-label': syncLabel(id), 'data-synced-provider': id,
+              ...(sync.originals.includes(id) ? { 'data-original-provider': id } : {}) },
               syncView ? h('span', { class: 'sync-dot', 'aria-hidden': 'true' }) : icon(id),
               h('span', { class: syncView ? '' : 'sr-only' }, PROVIDER_NAMES[id])),
-            detail: id => [icon(id), h('span', {}, SYNC_NAMES[id]), sync.issues.includes(id) && h('span', { class: 'warning' }, ' · needs review')] }),
-          !sync.synced.length && !issues.length && h('span', { class: 'result-status muted' }, sync.label));
+            detail: id => [icon(id), h('span', {}, SYNC_NAMES[id]), sync.issues.includes(id) && h('span', { class: 'warning' }, ' · needs review'),
+              sync.originals.includes(id) && h('span', { class: 'muted' }, sync.original(id) ? ' · original copy' : ' · own copy')] }),
+          !present.length && !issues.length && h('span', { class: 'result-status muted' }, sync.label));
         const exceptions = issues.map(issue => button(issue.label + (issue.state === 'missing' ? ' copy missing' : ' needs review') + ' →',
           () => app.review(skill.name, issue), 'quiet small warning', { 'data-control': 'review-' + issue.path }));
         const readOnly = skill.source_category === 'system';

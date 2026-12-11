@@ -76,6 +76,18 @@ try {
   const ruleText = await evaluate('document.querySelector(".import-document").innerText');
   console.log('Rendered rules/async-parallel.md: ' + ruleText.replace(/\s+/g, ' ').slice(0, 160) + '…');
   check(ruleText.length > 200, 'rules/async-parallel.md content renders in the preview');
+
+  // Adopted skills: the tool a skill came from shows as present (original copy), never as missing next to SkillHub's copies.
+  await evaluate('document.querySelector("[data-route=library]").click()');
+  await until('document.querySelector(".library-row-status")', 'library rows');
+  const adopted = await evaluate(`(() => {
+    const originals = [...document.querySelectorAll('[data-original-provider]')];
+    return { badges: originals.length, titled: originals.filter(e => / — (original|its own) copy [(]kept /.test(e.title)).length,
+      provider_owned_labels: [...document.querySelectorAll('.library-row-status .result-status')].filter(e => e.textContent === 'Provider-owned').length };
+  })()`);
+  console.log(`Library: ${adopted.badges} original-copy badge(s) rendered`);
+  check(adopted.titled === adopted.badges, 'every original-copy badge carries its "kept untouched" tooltip');
+  check(adopted.provider_owned_labels === 0, 'no card is left showing a bare "Provider-owned" status');
 } catch (error) {
   failures.push(error.message);
   console.error(error);
