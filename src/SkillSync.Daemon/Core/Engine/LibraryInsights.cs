@@ -33,7 +33,6 @@ public sealed record BudgetPack(
 public sealed record ContextBudgetReport(
     [property: JsonPropertyName("tokens")] int Tokens,
     [property: JsonPropertyName("characters")] int Characters,
-    [property: JsonPropertyName("always_loaded_bodies_tokens")] int AlwaysLoadedBodiesTokens,
     [property: JsonPropertyName("global_skills")] int GlobalSkills,
     [property: JsonPropertyName("project_only_skills")] int ProjectOnlySkills,
     [property: JsonPropertyName("off_skills")] int OffSkills,
@@ -74,10 +73,7 @@ public static class ContextBudget
     };
 
     private static bool ListsDescription(CanonicalSkillModel skill) =>
-        skill.Targets.Claude.Enabled || skill.Targets.Gemini.Enabled || skill.Targets.Codex.Enabled || skill.Targets.Cursor.Enabled ||
-        skill.Targets.Copilot.Enabled || skill.Targets.Windsurf.Enabled;
-
-    private static bool LoadsBody(CanonicalSkillModel skill) => skill.Targets.Cline.Enabled || skill.Targets.RooCode.Enabled;
+        skill.Targets.Claude.Enabled || skill.Targets.Gemini.Enabled || skill.Targets.Codex.Enabled;
 
     public static int DescriptionCharacters(CanonicalSkillModel skill) =>
         skill.Name.Length + 2 + (skill.Description ?? string.Empty).Trim().Length +
@@ -104,8 +100,6 @@ public static class ContextBudget
         var global = managed.Where(skill => skill.IsGlobal && ListsDescription(skill)).ToList();
         var characters = global.Sum(DescriptionCharacters);
         var tokens = packs.Sum(pack => pack.Tokens);
-        var bodies = managed.Where(skill => skill.IsGlobal && LoadsBody(skill))
-            .Sum(skill => SkillDoctor.EstimateTokens(skill.InstructionsMarkdown));
         var state = tokens > LimitTokens ? "over" : tokens > SafeTokens ? "warning" : "ok";
         var message = state switch
         {
@@ -113,8 +107,7 @@ public static class ContextBudget
             "warning" => $"About {Format(tokens)} tokens of skill descriptions load into every chat. That is getting close to where Claude Code drops descriptions; consider making niche packs Project-only.",
             _ => $"About {Format(tokens)} tokens of skill descriptions load into every chat. That is within a comfortable budget."
         };
-        if (bodies > 0) message += $" Cline or Roo Code also load about {Format(bodies)} tokens of full rule text.";
-        return new ContextBudgetReport(tokens, characters, bodies, managed.Count(skill => skill.IsGlobal),
+        return new ContextBudgetReport(tokens, characters, managed.Count(skill => skill.IsGlobal),
             managed.Count(skill => skill.Scope == CanonicalSkillModel.ScopeProject), managed.Count(skill => skill.Scope == CanonicalSkillModel.ScopeOff),
             SafeTokens, LimitTokens, state, message, packs);
     }

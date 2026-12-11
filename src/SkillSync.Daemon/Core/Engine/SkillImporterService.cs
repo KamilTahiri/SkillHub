@@ -104,7 +104,6 @@ public sealed partial class SkillImporterService
     private readonly SyncEngine _engine;
     private readonly CodexTranspiler _codexTranspiler = new();
     private readonly CanonicalTranspiler _canonicalTranspiler = new();
-    private readonly CursorMdcTranspiler _cursorTranspiler = new();
     private readonly ClaudeTranspiler _claudeTranspiler = new();
 
     public SkillImporterService(SyncEngine engine, HttpClient? remote = null)
@@ -226,10 +225,6 @@ public sealed partial class SkillImporterService
             {
                 model = _canonicalTranspiler.MergeInbound(slugFromYaml, rawMarkdown, null);
             }
-            else if (dict.ContainsKey("globs") || dict.ContainsKey("alwaysApply"))
-            {
-                model = _cursorTranspiler.MergeInbound(slugFromYaml, rawMarkdown, null);
-            }
             else if (dict.ContainsKey("allowed-tools") || dict.ContainsKey("allowed_tools") || dict.ContainsKey("model"))
             {
                 model = _claudeTranspiler.MergeInbound(slugFromYaml, rawMarkdown, null);
@@ -240,13 +235,6 @@ public sealed partial class SkillImporterService
             }
             if (dict.GetValueOrDefault("title") is string title && !string.IsNullOrWhiteSpace(title))
                 model.Title = title.Trim();
-            // GitHub Copilot instructions scope themselves with applyTo; Cursor expresses the same idea with globs.
-            if (dict.GetValueOrDefault("applyTo") is string applyTo && !dict.ContainsKey("globs"))
-            {
-                var globs = applyTo.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                    .Where(glob => glob.Length is > 0 and <= 256).Take(32).ToList();
-                if (globs.Count > 0) model.Targets.Cursor.Globs = globs;
-            }
         }
         else
         {

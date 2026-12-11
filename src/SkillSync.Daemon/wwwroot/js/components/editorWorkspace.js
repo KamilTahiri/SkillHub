@@ -82,7 +82,7 @@ export function createEditorWorkspace({ instructions, description, trigger, titl
   function updateMeters() {
     const descriptionText = description.value.trim() + (trigger.value.trim() ? ' ' + trigger.value.trim() : '');
     meters.replaceChildren(
-      meter('Description', description.value.length, DESCRIPTION_LIMIT, 'chars', 'Claude, Codex and Copilot accept up to 1,024 characters.'),
+      meter('Description', description.value.length, DESCRIPTION_LIMIT, 'chars', 'Claude and Codex accept up to 1,024 characters.'),
       meter('Always loaded', tokens(descriptionText), DESCRIPTION_TOKEN_GUIDE, 'tokens', 'Description and “When to use” sit in every conversation of every enabled tool.'),
       meter('Instructions', tokens(instructions.value), BODY_TOKEN_GUIDE, 'tokens', 'Loaded when the skill triggers. Move long reference material into bundle files.'));
   }

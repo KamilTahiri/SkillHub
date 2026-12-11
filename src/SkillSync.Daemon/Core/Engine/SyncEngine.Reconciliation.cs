@@ -136,8 +136,7 @@ public sealed partial class SyncEngine
             try
             {
                 foreach (var file in SkillStorage.EnumerateSafeFiles(root).Where(file =>
-                    Path.GetExtension(file).Equals(".md", StringComparison.OrdinalIgnoreCase) ||
-                    Path.GetExtension(file).Equals(".mdc", StringComparison.OrdinalIgnoreCase)))
+                    Path.GetExtension(file).Equals(".md", StringComparison.OrdinalIgnoreCase)))
                 {
                     var location = _discovery.ResolveObservedPath(file);
                     if (location is null || location.SupportingPath is not null)
@@ -185,23 +184,9 @@ public sealed partial class SyncEngine
             .ToDictionary(info => info.Provider);
         foreach (var info in installed.Values)
         {
-            if (info.Provider == ProviderType.Codex)
+            foreach (var path in _discovery.GetSkillFilePaths(info.Provider, slug))
             {
-                foreach (var directory in _discovery.GetAllCodexSkillDirectories(slug))
-                {
-                    Add(info.Provider, Path.Combine(directory, "SKILL.md"));
-                }
-            }
-            else
-            {
-                Add(info.Provider, _discovery.GetSkillPrimaryFilePath(info.Provider, slug));
-            }
-            if (info.Provider == ProviderType.Gemini)
-            {
-                foreach (var mirror in _discovery.GetAntigravityMirrorSkillDirectories(slug))
-                {
-                    Add(info.Provider, Path.Combine(mirror, "SKILL.md"));
-                }
+                Add(info.Provider, path);
             }
         }
 
@@ -345,8 +330,7 @@ public sealed partial class SyncEngine
         var baseline = new SkillLedgerEntry
         {
             LastSynthesizedCodexDescription = target.AppliedDescription,
-            LastSynthesizedGeminiDescription = target.AppliedDescription,
-            LastSynthesizedCursorDescription = target.AppliedDescription
+            LastSynthesizedGeminiDescription = target.AppliedDescription
         };
         var model = item.Snapshot.Hash == target.LastWrittenRawHash && prior is not null
             ? prior.Clone()
@@ -584,7 +568,6 @@ public sealed partial class SyncEngine
         {
             ProviderType.Codex => CodexTranspiler.BuildConciseDescription(model),
             ProviderType.Gemini => GeminiTranspiler.BuildSingleLineDescription(model.Description, model.WhenToUse),
-            ProviderType.Cursor => CursorMdcTranspiler.BuildCursorDescription(model),
             _ => null
         };
         await PersistAsync().ConfigureAwait(false);

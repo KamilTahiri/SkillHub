@@ -202,7 +202,7 @@ public sealed class TagsAndProjectLifecycleTests : IDisposable
         Assert.Equal("created", created["status"]!.GetValue<string>());
         Assert.Equal("new-game", created["project"]!["name"]!.GetValue<string>());
         Assert.True(created["project"]!["keep_local"]!.GetValue<bool>());
-        Assert.Equal(["claude", "codex", "gemini", "cursor"], Strings(created["project"]!["targets"]));
+        Assert.Equal(["claude", "gemini", "codex"], Strings(created["project"]!["targets"]));
         Assert.True(File.Exists(Path.Combine(folder, ".claude", "skills", "roblox-ui", "SKILL.md")));
 
         var again = await Call(rpc, "configure_project", new { path = folder });

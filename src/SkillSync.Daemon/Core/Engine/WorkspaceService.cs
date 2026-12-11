@@ -3,33 +3,42 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using SkillSync.Daemon.Core.Models;
 using SkillSync.Daemon.Core.Parsing;
+using SkillSync.Daemon.Core.Providers;
 using SkillSync.Daemon.Watchers;
 
 namespace SkillSync.Daemon.Core.Engine;
 
-/// <summary>Where a project receives its skills. Every path is relative to the project folder.</summary>
+/// <summary>Where a project receives its skills: the project folder of every skill target in <see cref="ProviderRegistry"/>.</summary>
 public static class WorkspaceTargets
 {
-    public static readonly IReadOnlyList<string> All = ["claude", "codex", "gemini", "cursor", "copilot", "windsurf", "cline", "roocode"];
+    public static readonly IReadOnlyList<string> All =
+        ProviderRegistry.SkillTargets.Where(provider => provider.ProjectFolder is not null).Select(provider => provider.Key).ToArray();
 
-    /// <summary>Written for a new project unless the user changes it. The rest are opt-in.</summary>
-    public static readonly IReadOnlyList<string> Defaults = ["claude", "codex", "gemini", "cursor"];
+    /// <summary>Written for a new project unless the user changes it.</summary>
+    public static readonly IReadOnlyList<string> Defaults = All;
 
-    /// <summary>Adapters checked only against documented paths and fixtures, not live against the installed tool.</summary>
-    public static bool IsExperimental(string target) => target is "cursor" or "copilot" or "windsurf" or "cline" or "roocode";
+    public static string Label(string target) => ProviderRegistry.Find(target)?.ProjectLabel ?? target;
 
-    public static string Label(string target) => target switch
+    /// <summary>
+    /// Keeps the targets SkillHub still writes. A record that named only retired tools (Cursor, Copilot, ...) falls back to
+    /// the defaults: Cursor and Copilot read those folders, so the project keeps reaching them.
+    /// </summary>
+    public static List<string> Normalize(IEnumerable<string>? targets)
     {
-        "claude" => "Claude (.claude/skills)",
-        "codex" => "Codex, Antigravity & agents (.agents/skills)",
-        "gemini" => "Gemini & Antigravity (.gemini/skills)",
-        "cursor" => "Cursor (.cursor/rules)",
-        "copilot" => "GitHub Copilot (.github/skills)",
-        "windsurf" => "Windsurf (.windsurf/skills)",
-        "cline" => "Cline (.clinerules)",
-        "roocode" => "Roo Code (.roo/rules)",
-        _ => target
-    };
+        var requested = (targets ?? []).ToList();
+        var kept = requested.Where(All.Contains).Distinct().ToList();
+        return kept.Count == 0 && requested.Count > 0 ? [.. Defaults] : kept;
+    }
+
+    /// <summary>Project folders SkillHub 1.x wrote for tools it no longer writes to (Cursor, Copilot, Windsurf, Cline, Roo Code).</summary>
+    public static readonly IReadOnlyList<string> RetiredFolders = [".cursor/rules/", ".github/skills/", ".windsurf/skills/", ".clinerules/", ".roo/rules/"];
+
+    /// <summary>True for an owned project-relative path (umbrella keys start with the child folder) inside a retired folder.</summary>
+    public static bool IsRetiredPath(string relative)
+    {
+        var path = "/" + relative.Replace('\\', '/');
+        return RetiredFolders.Any(folder => path.Contains("/" + folder, StringComparison.OrdinalIgnoreCase));
+    }
 }
 
 public sealed class WorkspaceRecord
@@ -92,7 +101,7 @@ public sealed record SharedProject(
 
 /// <summary>
 /// Projects chosen library skills into a project's own AI folders (<c>.claude/skills</c>, <c>.agents/skills</c>,
-/// <c>.gemini/skills</c>, <c>.cursor/rules</c>, optionally <c>.github/skills</c> and others). Projection is one way: SkillHub stays the
+/// <c>.gemini/skills</c>). Projection is one way: SkillHub stays the
 /// source of truth. Like the provider ledger, a workspace only overwrites or deletes files whose content still matches
 /// what SkillHub wrote, so files a person created or edited in the project are never lost. Records live as JSON files
 /// in <c>~/.skillhub/workspaces/</c>.
@@ -391,9 +400,7 @@ public sealed partial class WorkspaceService : IDisposable
                     .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToList();
             if (targets is not null)
             {
-                var unknown = targets.Where(target => !WorkspaceTargets.All.Contains(target)).ToArray();
-                if (unknown.Length > 0) throw new ArgumentException("Unknown target: " + string.Join(", ", unknown) + ". Use " + string.Join(", ", WorkspaceTargets.All) + ".");
-                record.Targets = targets.Distinct().ToList();
+                record.Targets = ProviderRegistry.ResolveRequested(targets, "project target").Known.Where(WorkspaceTargets.All.Contains).ToList();
             }
             if (!string.IsNullOrWhiteSpace(name)) record.Name = name.Trim();
             if (keepLocal is not null) record.KeepLocal = keepLocal;
@@ -410,6 +417,29 @@ public sealed partial class WorkspaceService : IDisposable
     public Task<WorkspaceStatus> SyncAsync(string id, CancellationToken ct = default) => SyncAsync(id, null, ct);
 
     /// <summary>Rewrites a project; in an umbrella the subfolder that contains <paramref name="focus"/> goes first.</summary>
+    /// <summary>
+    /// SkillHub 2.0: re-syncs once every project that still owns files in a retired tool folder, so copies nobody edited
+    /// are removed and edited ones are reported (the normal withdrawal rules). Called at startup; a no-op afterwards.
+    /// </summary>
+    public async Task<int> RetireRemovedTargetsAsync(CancellationToken ct = default)
+    {
+        var count = 0;
+        foreach (var record in ReadAll().Where(record => record.Owned.Keys.Any(WorkspaceTargets.IsRetiredPath)).ToList())
+        {
+            try
+            {
+                await SyncAsync(record.Id, null, ct).ConfigureAwait(false);
+                count++;
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                // Shown with the project (inspect_projects, Projects screen) instead of failing silently in the background.
+                _issues[record.Id] = [new("retired tool folders", "SkillHub could not remove copies for tools it no longer supports: " + error.Message)];
+            }
+        }
+        return count;
+    }
+
     public async Task<WorkspaceStatus> SyncAsync(string id, string? focus, CancellationToken ct = default)
     {
         await _gate.WaitAsync(ct).ConfigureAwait(false);
@@ -481,40 +511,12 @@ public sealed partial class WorkspaceService : IDisposable
                 // would only make the tool list it twice. The project keeps the choice (the copy returns when the skill
                 // turns Project-only) and the status reports it as served from Global.
                 if (IsGlobalFor(model, target)) continue;
-                // Project folders as each tool documents them: skill folders where the tool supports on-demand skills,
-                // one rule file per skill for Cline (.clinerules/) and Roo Code (.roo/rules/), which load rules into every task.
-                var folder = target switch
-                {
-                    "claude" => ".claude/skills/",
-                    "codex" => ".agents/skills/",
-                    "gemini" => ".gemini/skills/",
-                    "copilot" => ".github/skills/",
-                    "windsurf" => ".windsurf/skills/",
-                    _ => null
-                };
-                if (folder is not null)
-                {
-                    var provider = target switch
-                    {
-                        "claude" => ProviderType.Claude, "gemini" => ProviderType.Gemini, "copilot" => ProviderType.Copilot,
-                        "windsurf" => ProviderType.Windsurf, _ => ProviderType.Codex
-                    };
-                    files[folder + slug + "/SKILL.md"] = _engine.RenderForProvider(provider, model);
-                    foreach (var (relative, content) in model.SupportingFiles ?? [])
-                        files[folder + slug + "/" + SkillPaths.NormalizeRelative(relative)] = content;
-                }
-                else if (target == "cursor")
-                {
-                    files[".cursor/rules/" + slug + ".mdc"] = _engine.RenderForProvider(ProviderType.Cursor, model);
-                }
-                else if (target == "cline")
-                {
-                    files[".clinerules/" + slug + ".md"] = _engine.RenderForProvider(ProviderType.Cline, model);
-                }
-                else if (target == "roocode")
-                {
-                    files[".roo/rules/" + slug + ".md"] = _engine.RenderForProvider(ProviderType.RooCode, model);
-                }
+                // Each tool's documented project folder, from the provider registry.
+                if (ProviderRegistry.Find(target) is not { Type: { } provider, ProjectFolder: { } projectFolder }) continue;
+                var folder = projectFolder + "/";
+                files[folder + slug + "/SKILL.md"] = _engine.RenderForProvider(provider, model);
+                foreach (var (relative, content) in model.SupportingFiles ?? [])
+                    files[folder + slug + "/" + SkillPaths.NormalizeRelative(relative)] = content;
             }
         }
         return files;
@@ -524,18 +526,8 @@ public sealed partial class WorkspaceService : IDisposable
     public static bool ServedGlobally(CanonicalSkillModel model) => !model.IsCatalogOnly && ContextBudget.SkillTokens(model) > 0;
 
     /// <summary>True when global sync already delivers this skill to the tool behind a project target.</summary>
-    public static bool IsGlobalFor(CanonicalSkillModel model, string target) => model.IsGlobal && target switch
-    {
-        "claude" => model.Targets.Claude.Enabled,
-        "codex" => model.Targets.Codex.Enabled,
-        "gemini" => model.Targets.Gemini.Enabled,
-        "cursor" => model.Targets.Cursor.Enabled,
-        "copilot" => model.Targets.Copilot.Enabled,
-        "windsurf" => model.Targets.Windsurf.Enabled,
-        "cline" => model.Targets.Cline.Enabled,
-        "roocode" => model.Targets.RooCode.Enabled,
-        _ => false
-    };
+    public static bool IsGlobalFor(CanonicalSkillModel model, string target) =>
+        ProviderRegistry.TargetType(target) is { } provider && model.IsGlobal && model.IsEnabledFor(provider);
 
     private async Task ProjectAsync(WorkspaceRecord record, CancellationToken ct, string? focus = null)
     {
@@ -808,7 +800,9 @@ public sealed partial class WorkspaceService : IDisposable
         if (string.Equals(full, home, StringComparison.OrdinalIgnoreCase) || SkillPaths.IsInside(full, home))
             throw new ArgumentException("Your user folder already receives the global library. Choose a project folder inside it instead.");
         if (SkillPaths.IsInside(_discovery.SkillHubRoot, full) ||
-            new[] { ".claude", ".codex", ".agents", ".gemini", ".cursor", ".copilot" }.Any(folder => SkillPaths.IsInside(Path.Combine(home, folder), full)))
+            ProviderRegistry.All.SelectMany(provider => provider.DetectAny.Concat(provider.GlobalRoots.Select(root => root.Path.Split('/')[0])))
+                .Append(".claude").Append(".codex").Distinct()
+                .Any(folder => SkillPaths.IsInside(Path.Combine(home, folder), full)))
             throw new ArgumentException("That folder belongs to SkillHub or an AI tool. Choose your project's own folder.");
         SkillPaths.AssertNoReparsePoints(full);
         return full;
@@ -845,6 +839,8 @@ public sealed partial class WorkspaceService : IDisposable
         if (!File.Exists(path)) throw new KeyNotFoundException("This workspace does not exist.");
         var record = JsonSerializer.Deserialize<WorkspaceRecord>(File.ReadAllText(path)) ?? throw new InvalidDataException("The workspace record is empty.");
         record.Owned = new Dictionary<string, string>(record.Owned, StringComparer.OrdinalIgnoreCase);
+        // Records from SkillHub 1.x may name tools that no longer get project copies; their owned files are withdrawn on the next sync.
+        record.Targets = WorkspaceTargets.Normalize(record.Targets);
         return record;
     }
 

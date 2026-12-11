@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { Latest, PROVIDERS, deployment, installedProviders, skillKey, tagSlug } from './state.js';
+import { Latest, PROVIDERS, PROVIDER_LABELS, READERS, deployment, installedProviders, skillKey, tagSlug } from './state.js';
 import { icon } from './icons.js';
 import { button, confirmAction, h, modal, notify } from './ui.js';
 import { createLibrary } from './components/skillList.js';
@@ -16,7 +16,7 @@ const views = Object.fromEntries(['library', 'reader', 'editor', 'explore', 'pro
   .map(name => [name, document.getElementById(name + '-screen')]));
 const nav = document.getElementById('primary-nav');
 const status = document.getElementById('connection-status');
-const providerNames = { ...PROVIDERS, codex: 'ChatGPT / Codex', gemini: 'Gemini & Antigravity' };
+const providerNames = PROVIDER_LABELS;
 const providerButton = document.getElementById('provider-overview');
 const themeButton = document.getElementById('quick-theme');
 const updateBanner = document.getElementById('update-banner');
@@ -285,6 +285,13 @@ providerButton.addEventListener('click', () => {
         issues > 0 && h('span', { class: 'warning' }, ' · ' + issues + ' need attention')),
       detected && provider.skills_root && h('code', { class: 'path' }, provider.skills_root));
   });
+  // Cursor and Copilot get no copy of their own: they load the Claude and Codex folders.
+  for (const [id, label] of Object.entries(READERS)) {
+    const provider = snapshot.providers.find(item => item.provider === id);
+    rows.push(h('li', { class: 'provider-overview-row' }, h('div', { class: 'provider-overview-name' }, icon(id), h('strong', {}, label)),
+      h('p', { class: provider?.is_installed ? 'ok' : 'muted' }, (provider?.is_installed ? 'Detected · ' : 'Not detected · ') +
+        (provider?.summary ?? 'Reads the Claude and Codex skill folders.'))));
+  }
   const dialog = modal('AI providers', [
     !online && h('p', { class: 'warning' }, 'Reconnecting to SkillHub. Showing last detected providers.'),
     h('ul', { class: 'provider-overview-list' }, rows)

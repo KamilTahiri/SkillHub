@@ -16,7 +16,7 @@ const browser = process.env.SKILLHUB_BROWSER ??
 const sample = {
   name: 'fixture', title: 'Fixture', revision: 1, source_category: 'user', origin_provider: 'Personal',
   description: 'A test skill', tags: ['one', 'two', 'three', 'four', 'five', 'system'],
-  targets: { codex: { enabled: false }, claude: { enabled: false }, gemini: { enabled: false }, cursor: { enabled: false } },
+  targets: { codex: { enabled: false }, claude: { enabled: false }, gemini: { enabled: false } },
   destinations: [], supporting_files: { 'references/notes.md': 'Supporting notes' }, x_passthrough: { external: 'retained' },
   scope: 'global', always_loaded_tokens: 40,
   instructions_markdown: '# Fixture\n\n#### Fourth\n##### Fifth\n###### Sixth\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n- Parent\n  - Child\n\n[Search here](https://example.com/?q=fixture&mode=2)'
@@ -30,12 +30,12 @@ const installed = [
 ];
 const destination = (provider, state, path = '/' + provider) => ({ provider, state, path, applied_revision: 1 });
 const healthy = { ...sample, name: 'mirrored', title: 'Mirrored', tags: ['two', 'three'],
-  targets: { codex: { enabled: true }, gemini: { enabled: true }, claude: { enabled: true }, cursor: { enabled: true } },
+  targets: { codex: { enabled: true }, gemini: { enabled: true }, claude: { enabled: true } },
   destinations: [destination('codex', 'synced', '/codex'), destination('codex', 'synced', '/agents'),
-    destination('gemini', 'synced'), destination('claude', 'missing'), destination('cursor', 'conflict')] };
+    destination('gemini', 'synced'), destination('claude', 'missing')] };
 const needsAttention = { ...healthy, name: 'conflicted', title: 'Conflicted', tags: ['three'],
   destinations: [destination('codex', 'synced'), destination('gemini', 'conflict')] };
-const allProviders = ['codex', 'gemini', 'claude', 'cursor', 'copilot', 'windsurf', 'cline', 'roocode'];
+const allProviders = ['codex', 'gemini', 'claude'];
 const everyProvider = [{ provider: 'canonical', is_installed: true }, ...allProviders.map(provider => ({ provider, is_installed: true, skills_root: '/' + provider }))];
 const everywhere = { ...sample, name: 'everywhere', title: 'Everywhere', tags: [],
   targets: Object.fromEntries(allProviders.map(id => [id, { enabled: true }])), destinations: allProviders.map(id => destination(id, 'synced')) };
@@ -145,10 +145,10 @@ async function fixtureServer() {
       if (route === '/updates/skillhub/apply') { fixture.updateApplied = true; return send({ started: true, method: 'installer', message: 'Installing SkillHub 1.4.1.' }); }
       if (route === '/preferences/onboarding') { fixture.onboarded = data.enabled; return send({ enabled: data.enabled }); }
       if (route === '/workspaces' && req.method === 'GET') return send({ workspaces: fixture.workspaces,
-        targets: ['claude', 'codex', 'gemini', 'cursor', 'copilot'].map(id => ({ id, label: id + ' folder' })) });
+        targets: ['claude', 'codex', 'gemini'].map(id => ({ id, label: id + ' folder' })) });
       if (route === '/workspaces' && req.method === 'POST') {
         const created = { id: 'ws1', name: data.name ?? data.path.split('/').at(-1), path: data.path, exists: true, skills: [],
-          targets: ['claude', 'codex', 'gemini', 'cursor'], file_count: 0, last_synced_at: null, issues: [], missing_skills: [],
+          targets: ['claude', 'codex'], file_count: 0, last_synced_at: null, issues: [], missing_skills: [],
           keep_local: true, git_repo: true, also_global: [], off_skills: [] };
         fixture.workspaces.push(created);
         return send(created);
@@ -414,7 +414,7 @@ test('workbench at desktop and docked sizes, with keyboard, themes, Markdown and
       assert.equal(await evaluate('document.querySelectorAll("#provider-overview svg").length'), 2);
       await click('#provider-overview');
       await wait('document.querySelector("dialog[open]")?.getAttribute("aria-modal") === "true"');
-      assert.equal(await evaluate('document.querySelectorAll(".provider-overview-row").length'), 8);
+      assert.equal(await evaluate('document.querySelectorAll(".provider-overview-row").length'), 5);
       await key('Escape');
       await wait('!document.querySelector("dialog[open]")');
       await click('#quick-theme');
@@ -911,11 +911,11 @@ test('workbench at desktop and docked sizes, with keyboard, themes, Markdown and
       await wait('!document.querySelector("dialog[open]")');
       // The old checkbox list and the "Add skills" section at the bottom are gone.
       assert.equal(await evaluate('document.querySelector(".workspace-detail [data-add-skills], .workspace-detail .workspace-skill input[type=checkbox]")'), null);
-      await click('.workspace-targets input[data-target="copilot"]');
+      await click('.workspace-targets input[data-target="gemini"]');
       await click('.workspace-foot .primary');
       await until(() => fixture.workspaceUpdate, 'Workspace update was not sent');
-      assert.deepEqual(fixture.workspaceUpdate, { skills: ['fixture'], targets: ['claude', 'codex', 'gemini', 'cursor', 'copilot'], keep_local: true, umbrella: false });
-      await wait('document.querySelector(".workspace-detail")?.textContent.includes("5 files written")');
+      assert.deepEqual(fixture.workspaceUpdate, { skills: ['fixture'], targets: ['claude', 'codex', 'gemini'], keep_local: true, umbrella: false });
+      await wait('document.querySelector(".workspace-detail")?.textContent.includes("3 files written")');
       // Saved skills are cards with a real Remove button: its own border and surface, red on hover.
       assert.deepEqual(await evaluate(`(() => { const remove = document.querySelector("[data-active-skills] .workspace-card[data-row-skill=fixture] [data-remove-skill=fixture]");
         const style = getComputedStyle(remove);
@@ -1052,39 +1052,26 @@ test('workbench at desktop and docked sizes, with keyboard, themes, Markdown and
       assert.equal(fixture.reads, baseline + 1);
       await assertNoSerializedElements();
 
-      // Eight AI tools: the header and each row show three logos plus "+5"; the popover lists all eight and stays on screen.
+      // Every AI tool SkillHub writes to: the header and each row show all three logos and need no "+N" overflow.
       fixture.manyProviders = true;
       await click('[data-route="library"]');
       fixture.events.write('id: 9\nevent: activity\ndata: {}\n\n');
-      await wait('document.querySelector("[data-control=row-everywhere]")', 'the eight-provider skill did not appear');
+      await wait('document.querySelector("[data-control=row-everywhere]")', 'the every-provider skill did not appear');
       for (const width of [460, 768, 1440]) {
         await size(width, 800, 1);
         await wait('innerWidth === ' + width);
         const overflow = await evaluate(`(() => {
           const pill = document.querySelector('#provider-overview');
           const status = document.querySelector('[data-control=row-everywhere] + div');
-          return { headerIcons: pill.querySelectorAll('.provider-overview-icons svg').length, headerMore: pill.querySelector('.provider-overview-more')?.textContent,
+          return { headerIcons: pill.querySelectorAll('.provider-overview-icons svg').length, headerMore: pill.querySelector('.provider-overview-more')?.textContent ?? null,
             count: pill.querySelector('.provider-overview-count').textContent, rowIcons: status.querySelectorAll('[data-synced-provider]').length,
-            rowMore: status.querySelector('.overflow-more-button')?.textContent, pillInside: pill.getBoundingClientRect().right <= innerWidth,
+            rowMore: status.querySelector('.overflow-more-button')?.textContent ?? null, pillInside: pill.getBoundingClientRect().right <= innerWidth,
             noPageOverflow: document.documentElement.scrollWidth <= innerWidth };
         })()`);
-        assert.deepEqual(overflow, { headerIcons: 3, headerMore: '+5', count: '8 tools', rowIcons: 3, rowMore: '+5', pillInside: true, noPageOverflow: true }, 'overflow at ' + width);
-        await click('[data-control=row-everywhere] + div .overflow-more-button');
-        const pop = await evaluate(`(() => {
-          const pop = document.querySelector('[data-control=row-everywhere] + div .overflow-pop');
-          const box = pop.getBoundingClientRect();
-          return { shown: getComputedStyle(pop).display !== 'none', items: pop.querySelectorAll('.overflow-pop-item').length,
-            inside: box.left >= 0 && box.right <= innerWidth, text: pop.textContent };
-        })()`);
-        assert.equal(pop.shown && pop.inside, true, 'popover at ' + width + ' ' + JSON.stringify(pop));
-        assert.equal(pop.items, 8);
-        assert.match(pop.text, /Synced to · 8[\s\S]*Roo Code/);
-        await evaluate('document.querySelector("[data-control=row-everywhere] + div .overflow-more-button").focus()');
-        await key('Escape');
-        await wait('document.querySelector("[data-control=row-everywhere] + div .overflow-more-button").getAttribute("aria-expanded") === "false"');
+        assert.deepEqual(overflow, { headerIcons: 3, headerMore: null, count: '3 tools', rowIcons: 3, rowMore: null, pillInside: true, noPageOverflow: true }, 'overflow at ' + width);
         await evaluate('document.activeElement.blur()');
       }
-      assert.match(await evaluate('document.querySelector("#provider-overview").title'), /8 AI Providers Connected: .*Roo Code/);
+      assert.match(await evaluate('document.querySelector("#provider-overview").title'), /3 AI Providers Connected: .*Claude/);
     } finally {
       fixture.releaseSlow();
       page?.socket.close();

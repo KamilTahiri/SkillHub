@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using SkillSync.Daemon.Core.Engine;
 using SkillSync.Daemon.Core.Models;
+using SkillSync.Daemon.Core.Providers;
 using SkillSync.Daemon.Watchers;
 
 namespace SkillSync.Daemon.Mcp;
@@ -188,7 +189,7 @@ public sealed partial class McpJsonRpcHandler
                 ["name"] = "skillhub",
                 ["version"] = ProductVersion.Current
             },
-            ["instructions"] = "SkillHub is the single source of truth for AI skills on this machine (Claude, Gemini/Antigravity, Codex, Cursor and more). " +
+            ["instructions"] = "SkillHub is the single source of truth for AI skills on this machine (Claude, Gemini/Antigravity, Codex, and Cursor and Copilot through those folders). " +
                 "Create, edit, tag, import and place skills only through these tools, never by copying SKILL.md files between tool folders. " +
                 "Before an import or any skill or project change, read the 00-skillhub-bootstrap skill: it holds the placement, scope and tagging rules."
         };
@@ -219,6 +220,15 @@ public sealed partial class McpJsonRpcHandler
             return SerializeError(idNode, -32602, "Tool arguments must be an object.");
         }
         var arguments = supplied as JsonObject ?? new JsonObject();
+        IReadOnlyList<string> retiredNotes;
+        try
+        {
+            retiredNotes = StripRetiredArguments(toolName, arguments);
+        }
+        catch (ArgumentException ex)
+        {
+            return SerializeToolCallError(idNode, ex.Message);
+        }
         if (McpToolDefinitions.ValidateArguments(toolName, arguments) is { } validationError)
         {
             return SerializeError(idNode, -32602, validationError);
@@ -246,6 +256,11 @@ public sealed partial class McpJsonRpcHandler
                 _ => throw new ArgumentException($"Unknown tool '{toolName}'.")
             };
             if (LibraryWritingTools.Contains(toolName)) payload = await WithProjectCopiesAsync(payload, clientFolder, ct).ConfigureAwait(false);
+            if (retiredNotes.Count > 0 && JsonNode.Parse(payload) is JsonObject withNotes)
+            {
+                withNotes["notes"] = new JsonArray(retiredNotes.Select(note => (JsonNode)JsonValue.Create(note)!).ToArray());
+                payload = withNotes.ToJsonString(IndentedJson);
+            }
 
             return SerializeToolCallSuccess(idNode, payload, version != "2024-11-05");
         }
@@ -253,6 +268,44 @@ public sealed partial class McpJsonRpcHandler
         {
             return SerializeToolCallError(idNode, ex.Message);
         }
+    }
+
+    /// <summary>
+    /// Agents with a schema cached from SkillHub 1.x may still name tools that no longer get their own copies (cursor,
+    /// copilot, windsurf, cline, roocode) or send Cursor rule fields. Those are removed before validation and reported as
+    /// notes. A call that names only retired tools fails with a clear message instead of succeeding as a no-op.
+    /// </summary>
+    internal static IReadOnlyList<string> StripRetiredArguments(string toolName, JsonObject args)
+    {
+        var notes = new List<string>();
+        void StripArray(string field, string what)
+        {
+            if (args[field] is not JsonArray list) return;
+            var names = list.Select(item => item is JsonValue value && value.TryGetValue<string>(out var text) ? text : null).ToList();
+            if (!names.Any(name => name is not null && ProviderRegistry.RemovedProviders.ContainsKey(name.Trim()))) return;
+            notes.AddRange(ProviderRegistry.ResolveRequested(names.OfType<string>(), what).Notes);
+            for (var index = list.Count - 1; index >= 0; index--)
+                if (names[index] is { } name && ProviderRegistry.RemovedProviders.ContainsKey(name.Trim())) list.RemoveAt(index);
+        }
+        switch (toolName)
+        {
+            case "set_skill_delivery" when args["providers"] is JsonObject providers:
+                var keys = providers.Select(pair => pair.Key).ToList();
+                if (!keys.Any(ProviderRegistry.RemovedProviders.ContainsKey)) break;
+                notes.AddRange(ProviderRegistry.ResolveRequested(keys, "AI tool").Notes);
+                foreach (var key in keys.Where(ProviderRegistry.RemovedProviders.ContainsKey)) providers.Remove(key);
+                break;
+            case "import_skill":
+                StripArray("providers", "provider");
+                break;
+            case "configure_project":
+                StripArray("targets", "project target");
+                break;
+            case "save_skill" when args.Remove("cursor_globs") | args.Remove("cursor_always_apply"):
+                notes.Add("cursor_globs and cursor_always_apply were ignored: Cursor loads skills from ~/.claude/skills and ~/.agents/skills.");
+                break;
+        }
+        return notes;
     }
 
     /// <summary>Tools that change library skills, whose project copies must be current before the tool reports success.</summary>

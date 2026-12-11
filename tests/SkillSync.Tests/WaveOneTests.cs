@@ -155,36 +155,23 @@ public sealed class WaveOneTests : IDisposable
     }
 
     [Fact]
-    public async Task CopilotWindsurfClineAndRooCodeReceiveSkills()
+    public async Task RetiredToolFoldersReceiveNothing()
     {
-        foreach (var folder in new[] { ".copilot", Path.Combine(".codeium", "windsurf"), Path.Combine("Documents", "Cline"), ".roo" })
+        // SkillHub 2.0 writes Claude, Gemini and ~/.agents/skills only; Cursor and Copilot read those folders.
+        foreach (var folder in new[] { ".copilot", ".cursor", Path.Combine(".codeium", "windsurf"), Path.Combine("Documents", "Cline"), ".roo", ".codex" })
             Directory.CreateDirectory(Path.Combine(_root, folder));
         var discovery = new ProviderDiscoveryService(_root);
         await using var engine = new SyncEngine(discovery);
-        var saved = await engine.CreateSkillAsync(Skill("review-pr", "Reviews pull requests. Use when asked to review a PR.", "Check tests first.",
+        await engine.CreateSkillAsync(Skill("review-pr", "Reviews pull requests. Use when asked to review a PR.", "Check tests first.",
             new() { ["references/checklist.md"] = "List." }), "test");
 
-        var copilot = Path.Combine(_root, ".copilot", "skills", "review-pr", "SKILL.md");
-        var windsurf = Path.Combine(_root, ".codeium", "windsurf", "skills", "review-pr", "SKILL.md");
-        Assert.Contains("name: review-pr", File.ReadAllText(copilot));
-        Assert.Contains("Use when asked to review a PR.", File.ReadAllText(copilot));
-        Assert.Equal("List.", File.ReadAllText(Path.Combine(_root, ".copilot", "skills", "review-pr", "references", "checklist.md")));
-        Assert.True(File.Exists(windsurf));
-
-        // Cline and Roo Code load every rule into every chat, so they stay off until enabled.
-        var cline = Path.Combine(_root, "Documents", "Cline", "Rules", "review-pr.md");
-        var roo = Path.Combine(_root, ".roo", "rules", "review-pr.md");
-        Assert.False(File.Exists(cline));
-        Assert.False(File.Exists(roo));
-        await engine.SetProviderAsync(saved.Name, ProviderType.Cline, true, "test");
-        await engine.SetProviderAsync(saved.Name, ProviderType.RooCode, true, "test");
-        Assert.Equal("Check tests first.\n", File.ReadAllText(cline).Replace("\r\n", "\n"));
-        Assert.True(File.Exists(roo));
-
-        File.WriteAllText(cline, "Check tests first, then docs.\n");
-        await engine.SynchronizeAllAsync();
-        Assert.Contains("then docs", engine.GetSkill("review-pr")!.InstructionsMarkdown);
-        Assert.Contains("then docs", File.ReadAllText(copilot));
+        Assert.True(File.Exists(Path.Combine(_root, ".agents", "skills", "review-pr", "SKILL.md")));
+        foreach (var retired in new[] { Path.Combine(".copilot", "skills"), Path.Combine(".cursor", "rules"), Path.Combine(".codeium", "windsurf", "skills"),
+            Path.Combine("Documents", "Cline", "Rules"), Path.Combine(".roo", "rules"), Path.Combine(".codex", "skills") })
+        {
+            var folder = Path.Combine(_root, retired);
+            Assert.False(Directory.Exists(folder) && Directory.EnumerateFileSystemEntries(folder).Any(), retired + " received a copy");
+        }
     }
 
     public void Dispose()

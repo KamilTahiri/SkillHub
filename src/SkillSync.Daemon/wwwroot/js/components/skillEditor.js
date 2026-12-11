@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { deployment, installedProviders, PROVIDERS, OPT_IN_PROVIDERS, isTargetEnabled, slugify, tagSlug } from '../state.js';
+import { deployment, installedProviders, PROVIDERS, isTargetEnabled, slugify, tagSlug } from '../state.js';
 import { h, button, heading, field, disclosure, errorText, modal, notify } from '../ui.js';
 import { showProviderPreview } from './transpilerPreview.js';
 import { createEditorWorkspace } from './editorWorkspace.js';
@@ -70,8 +70,6 @@ export function createEditor(root, app) {
       label, control: h('input', { type: 'checkbox', checked: isTargetEnabled(baseline, key) })
     }]));
     const tooling = h('input', { class: 'input', value: (baseline.targets?.claude?.allowed_tools ?? []).join(', ') });
-    const globs = h('input', { class: 'input', value: (baseline.targets?.cursor?.globs ?? []).join(', ') });
-    const always = h('input', { type: 'checkbox', checked: baseline.targets?.cursor?.always_apply === true });
     const concise = h('input', { class: 'input', value: baseline.summary_short ?? '', maxlength: '1024' });
     const bundleDraft = Object.entries(baseline.supporting_files ?? {});
     const files = h('div', { class: 'stack' });
@@ -128,10 +126,9 @@ export function createEditor(root, app) {
       h('div', { class: 'stack' }, h('div', { class: 'spread' }, h('h3', {}, 'Deployment'), preview),
         h('fieldset', {}, h('legend', {}, 'Providers'),
         h('div', { class: 'checks' }, Object.entries(deploy).map(([key, item]) => h('label', {}, item.control,
-          item.label + (snapshot.providers.some(provider => provider.provider === key && provider.is_installed) ? '' : ' · not detected') +
-          (OPT_IN_PROVIDERS.has(key) ? ' · loads every rule in every chat' : ''))))),
-        field('Codex concise summary', concise), field('Claude allowed tools', tooling, 'Separate tool names with commas.'),
-        field('Cursor file globs', globs, 'Separate glob patterns with commas.'), h('label', { class: 'actions' }, always, 'Always apply Cursor rule')));
+          item.label + (snapshot.providers.some(provider => provider.provider === key && provider.is_installed) ? '' : ' · not detected'))))),
+        h('p', { class: 'field-help' }, 'Cursor and GitHub Copilot load the Claude and Codex folders, so they get every skill synced there.'),
+        field('Codex concise summary', concise), field('Claude allowed tools', tooling, 'Separate tool names with commas.')));
     const fileSection = disclosure('Supporting files', files, button('Add file', () => {
       bundleDraft.push(['', '']);
       selectedFile = bundleDraft.length - 1;
@@ -169,13 +166,13 @@ export function createEditor(root, app) {
     const raw = () => ({
       title: formTitle.value, description: summary.value, when_to_use: trigger.value, instructions_markdown: instructions.value,
       tags: tags.value, targets: Object.fromEntries(Object.entries(deploy).map(([key, item]) => [key, item.control.checked])),
-      summary_short: concise.value, tools: tooling.value, globs: globs.value, always: always.checked,
+      summary_short: concise.value, tools: tooling.value,
       files: bundleDraft.map(file => [...file])
     });
     const restore = draft => {
       formTitle.value = draft.title; summary.value = draft.description; trigger.value = draft.when_to_use;
       instructions.value = draft.instructions_markdown; tags.value = draft.tags; concise.value = draft.summary_short;
-      tooling.value = draft.tools; globs.value = draft.globs; always.checked = draft.always;
+      tooling.value = draft.tools;
       for (const key of Object.keys(deploy)) deploy[key].control.checked = draft.targets[key];
       bundleDraft.splice(0, bundleDraft.length, ...draft.files);
       selectedFile = 0;
@@ -208,8 +205,6 @@ export function createEditor(root, app) {
       const targetData = structuredClone(baseline.targets ?? {});
       for (const key of Object.keys(deploy)) targetData[key] = { ...targetData[key], enabled: values.targets[key] };
       targetData.claude.allowed_tools = list(values.tools);
-      targetData.cursor.globs = list(values.globs);
-      targetData.cursor.always_apply = values.always;
       return {
         ...baseline, name, title: values.title.trim(), description: values.description, when_to_use: values.when_to_use,
         instructions_markdown: values.instructions_markdown, tags: [...new Set(list(values.tags).map(tagSlug))],
@@ -268,7 +263,7 @@ export function createEditor(root, app) {
             const current = raw();
             const labels = { title: 'Title', description: 'Description', when_to_use: 'When to use',
               instructions_markdown: 'Instructions', tags: 'Tags', summary_short: 'Short description',
-              tools: 'Tools', globs: 'File patterns', always: 'Always apply', targets: 'Destinations', files: 'Supporting files' };
+              tools: 'Tools', targets: 'Destinations', files: 'Supporting files' };
             const display = value => typeof value === 'string' ? value : JSON.stringify(value, null, 2);
             const changed = Object.keys(labels).filter(key => display(current[key]) !== display(restored.fields[key]));
             const comparison = h('div', { class: 'stack' }, changed.map(key => disclosure(labels[key],

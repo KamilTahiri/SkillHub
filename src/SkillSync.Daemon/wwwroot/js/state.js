@@ -16,10 +16,11 @@ export class Latest {
   }
 }
 
-export const PROVIDERS = { codex: 'Codex', gemini: 'Gemini and Antigravity', claude: 'Claude', cursor: 'Cursor',
-  copilot: 'GitHub Copilot', windsurf: 'Windsurf', cline: 'Cline', roocode: 'Roo Code' };
-// Cline and Roo Code load every rule into every conversation, so skills reach them only when turned on per skill.
-export const OPT_IN_PROVIDERS = new Set(['cline', 'roocode']);
+// Tools that receive skills in their own folders (ProviderRegistry on the server).
+export const PROVIDERS = { codex: 'Codex', gemini: 'Gemini and Antigravity', claude: 'Claude' };
+// Tools that load those folders themselves, so they never get a copy of their own.
+export const READERS = { cursor: 'Cursor', copilot: 'GitHub Copilot' };
+export const PROVIDER_LABELS = { codex: 'ChatGPT / Codex', gemini: 'Gemini & Antigravity', claude: 'Claude', ...READERS };
 export const COLLECTIONS = { user: 'My Skills', synced: 'Active & Synced', template: 'Built-in & Templates', system: 'System' };
 export const skillKey = skill => skill.is_catalog_only ? skill.catalog_id ?? skill.name : skill.name;
 
@@ -46,7 +47,7 @@ export function installedProviders(providers) {
   return Object.keys(PROVIDERS).filter(id => providers.some(provider => provider.provider === id && provider.is_installed));
 }
 
-export const isTargetEnabled = (skill, id) => skill.targets?.[id]?.enabled ?? !OPT_IN_PROVIDERS.has(id);
+export const isTargetEnabled = (skill, id) => skill.targets?.[id]?.enabled ?? true;
 
 export function targetIssues(skill, installed) {
   return (skill.destinations ?? []).filter(target => installed.includes(target.provider) &&

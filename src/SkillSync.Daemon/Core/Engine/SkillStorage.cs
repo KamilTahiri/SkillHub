@@ -33,10 +33,9 @@ internal sealed class SkillStorage(ProviderDiscoveryService discovery)
     {
         if (model.InstructionsMarkdown is null || model.Description is null || model.WhenToUse is null ||
             model.SummaryShort is null || model.Tags is null || model.Targets?.Claude?.AllowedTools is null ||
-            model.Targets.Gemini is null || model.Targets.Codex is null || model.Targets.Cursor?.Globs is null ||
+            model.Targets.Gemini is null || model.Targets.Codex is null ||
             model.SupportingFiles is null || model.Passthrough is null ||
-            model.Tags.Any(string.IsNullOrWhiteSpace) || model.Targets.Claude.AllowedTools.Any(string.IsNullOrWhiteSpace) ||
-            model.Targets.Cursor.Globs.Any(string.IsNullOrWhiteSpace))
+            model.Tags.Any(string.IsNullOrWhiteSpace) || model.Targets.Claude.AllowedTools.Any(string.IsNullOrWhiteSpace))
         {
             throw new ArgumentException("Skill text, tag, target and bundle fields must have valid values.");
         }
@@ -305,7 +304,7 @@ internal sealed class SkillStorage(ProviderDiscoveryService discovery)
         var json = File.ReadAllText(discovery.LedgerFilePath, Utf8);
         var ledger = JsonSerializer.Deserialize<SyncLedger>(json, JsonOptions)
             ?? throw new InvalidDataException("The sync ledger is empty.");
-        if (ledger.Version is < 1 or > 2 || ledger.Skills is null)
+        if (ledger.Version is < 1 or > SyncEngine.CurrentLedgerVersion || ledger.Skills is null)
         {
             throw new InvalidDataException("The sync ledger version is unsupported.");
         }

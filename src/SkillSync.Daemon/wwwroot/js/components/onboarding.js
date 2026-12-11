@@ -1,9 +1,8 @@
 import { api } from '../api.js';
 import { icon } from '../icons.js';
 import { h, button, busy, notify, errorText, copy, dismissible } from '../ui.js';
+import { PROVIDER_LABELS } from '../state.js';
 
-const PROVIDER_LABELS = { codex: 'ChatGPT / Codex', gemini: 'Gemini & Antigravity', claude: 'Claude', cursor: 'Cursor',
-  copilot: 'GitHub Copilot', windsurf: 'Windsurf', cline: 'Cline', roocode: 'Roo Code' };
 const EXAMPLES = [
   'Use SkillHub to find or create a skill for writing Playwright tests in this project.',
   'Use SkillHub to search skills.sh and GitHub for skills that fit this repository, preview the best three, and tell me which to import.',

@@ -488,9 +488,6 @@ mark { background: var(--accent-soft); color: var(--text); border-radius: 2px; }
 .provider-mark[data-provider="claude"] { --p: var(--p-claude); }
 .provider-mark[data-provider="cursor"] { --p: var(--p-cursor); }
 .provider-mark[data-provider="copilot"] { --p: var(--p-copilot); }
-.provider-mark[data-provider="windsurf"] { --p: var(--p-windsurf); }
-.provider-mark[data-provider="cline"] { --p: var(--p-cline); }
-.provider-mark[data-provider="roocode"] { --p: var(--p-roocode); }
 .status-badge {
   --tone: var(--muted);
   display: inline-flex;
@@ -694,11 +691,6 @@ mark { background: var(--accent-soft); color: var(--text); border-radius: 2px; }
 .deploy-chip[data-provider="codex"] { --p: var(--p-codex); }
 .deploy-chip[data-provider="gemini"] { --p: var(--p-gemini); }
 .deploy-chip[data-provider="claude"] { --p: var(--p-claude); }
-.deploy-chip[data-provider="cursor"] { --p: var(--p-cursor); }
-.deploy-chip[data-provider="copilot"] { --p: var(--p-copilot); }
-.deploy-chip[data-provider="windsurf"] { --p: var(--p-windsurf); }
-.deploy-chip[data-provider="cline"] { --p: var(--p-cline); }
-.deploy-chip[data-provider="roocode"] { --p: var(--p-roocode); }
 .deploy-chip .ui-icon { width: 14px; height: 14px; color: var(--p); }
 .deploy-chip:hover { background: var(--raised); }
 .deploy-chip-input {
@@ -956,9 +948,6 @@ dialog, dialog :is(.dialog-body, .palette-list, .onboarding-body, .file-code) { 
 .skill-glyph[data-provider="claude"] { --p: var(--p-claude); }
 .skill-glyph[data-provider="cursor"] { --p: var(--p-cursor); }
 .skill-glyph[data-provider="copilot"] { --p: var(--p-copilot); }
-.skill-glyph[data-provider="windsurf"] { --p: var(--p-windsurf); }
-.skill-glyph[data-provider="cline"] { --p: var(--p-cline); }
-.skill-glyph[data-provider="roocode"] { --p: var(--p-roocode); }
 .skill-glyph[data-provider="template"], .skill-glyph[data-provider="catalog"], .skill-glyph[data-provider="plugin"] { --p: var(--muted); }
 /* Custom badges: a built-in icon keeps the tint, an uploaded image fills the tile. */
 .skill-glyph .badge-icon { width: 58%; height: 58%; }
@@ -1197,24 +1186,6 @@ dialog.icon-picker .dialog-foot [data-control="reset-initials"] { margin-right: 
 .file-tab:hover { color: var(--text); background: var(--surface-2); }
 .file-tab[aria-selected="true"] { color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); background: var(--surface-1); }
 .file-path { font: .76rem var(--mono); }
-.capability-note {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  flex-basis: 100%;
-  margin: 0;
-  padding: 6px 10px;
-  border-radius: 8px;
-  font-size: .8rem;
-  color: var(--text);
-  background: color-mix(in srgb, var(--p-cursor) 14%, transparent);
-}
-.capability-note .ui-icon {
-  width: 15px;
-  height: 15px;
-  color: var(--secondary);
-  flex: none;
-}
 #notifications {
   position: fixed;
   right: 14px;
@@ -2047,9 +2018,6 @@ dialog.onboarding { width: min(640px, calc(100vw - 32px)); padding: 0; }
 .claude-skills-note ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
 .claude-skills-note > .ui-icon { color: var(--accent); margin-top: 2px; }
 
-/* Tier 2 (experimental) adapters. */
-.tier-badge { vertical-align: middle; font-weight: 600; }
-.tier-badge-inline { color: var(--muted); font-size: .78rem; }
 
 /* Self-update: a slim strip under the header (only shown when a newer SkillHub exists). It stays tinted on hover;
    only its buttons react, so the strip never flashes into a solid accent block. */

@@ -115,8 +115,13 @@ try {
   await evaluate('[...document.querySelectorAll("#settings-screen .settings-tabs button")].find(b => b.textContent.trim() === "Connections")?.click()');
   await until('document.querySelector(".connection-card")', 'Connections');
   await evaluate('document.querySelector(".connections-other")?.setAttribute("open", "")');
-  const other = await evaluate('document.querySelector(".connections-other")?.innerText ?? ""');
-  check(['GitHub Copilot', 'Windsurf', 'Cline', 'Roo Code'].every(name => other.includes(name)), 'Copilot, Windsurf, Cline and Roo Code are listed as supported');
+  // SkillHub 2.0 writes Claude, Gemini and Codex only; Cursor and Copilot are listed as reading those folders.
+  const connections = await evaluate('document.querySelector("#settings-screen")?.innerText ?? ""');
+  const retired = ['Windsurf', 'Cline', 'Roo Code'].filter(name => connections.includes(name));
+  check(retired.length === 0, 'Connections lists no removed tools' + (retired.length ? ': ' + retired.join(', ') : ''));
+  check(['Cursor', 'GitHub Copilot'].every(name => connections.includes(name)), 'Cursor and GitHub Copilot are listed');
+  check(connections.includes('Cursor loads skills from ~/.claude/skills and ~/.agents/skills') && connections.includes('Copilot in VS Code loads ~/.claude/skills'), 'Cursor and Copilot rows say which folders they read');
+  check(!/Experimental/.test(connections), 'No Experimental badge remains');
   await shot('8-connections');
   check(errors.length === 0, 'No uncaught page errors' + (errors.length ? ': ' + errors.join(' | ') : ''));
 } catch (error) {

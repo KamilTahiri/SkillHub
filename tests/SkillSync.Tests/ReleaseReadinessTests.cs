@@ -24,8 +24,9 @@ public sealed class ReleaseReadinessTests : IDisposable
         Directory.CreateDirectory(Path.Combine(_root, ".gemini", "antigravity-ide"));
         var discovery = new ProviderDiscoveryService(_root);
         Assert.Equal(
-            [Path.Combine(_root, ".gemini", "antigravity", "skills", "ide-check"), Path.Combine(_root, ".gemini", "config", "skills", "ide-check")],
-            discovery.GetAntigravityMirrorSkillDirectories("ide-check"));
+            [Path.Combine(_root, ".gemini", "skills", "ide-check", "SKILL.md"), Path.Combine(_root, ".gemini", "antigravity", "skills", "ide-check", "SKILL.md"),
+                Path.Combine(_root, ".gemini", "config", "skills", "ide-check", "SKILL.md")],
+            discovery.GetSkillFilePaths(ProviderType.Gemini, "ide-check"));
 
         await using var engine = new SyncEngine(discovery);
         await engine.CreateSkillAsync(Skill("ide-check"), "test");
@@ -55,15 +56,12 @@ public sealed class ReleaseReadinessTests : IDisposable
     }
 
     [Fact]
-    public void WindsurfMcpConfigIsAClientTargetWhenWindsurfIsInstalled()
+    public void RetiredToolsAreNoMcpClientTargets()
     {
-        var manager = new InstallManager(_root);
-        var target = manager.DiscoverMcpClientConfigTargets().Single(item => item.ClientId == "windsurf");
-        Assert.Equal(Path.Combine(_root, ".codeium", "windsurf", "mcp_config.json"), target.ConfigFilePath);
-        Assert.False(manager.CanConfigure(target));
         Directory.CreateDirectory(Path.Combine(_root, ".codeium", "windsurf"));
-        manager.ConfigureClient("windsurf", "connect");
-        Assert.True(InstallManager.IsSkillHubPresentInJsonFile(target.ConfigFilePath));
+        var ids = new InstallManager(_root).DiscoverMcpClientConfigTargets().Select(item => item.ClientId).ToArray();
+        Assert.DoesNotContain("windsurf", ids);
+        Assert.Contains("cursor", ids);
     }
 
     [Fact]

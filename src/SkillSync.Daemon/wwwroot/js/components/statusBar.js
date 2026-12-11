@@ -1,29 +1,17 @@
 import { api } from '../api.js';
-import { Latest, deployment, installedProviders } from '../state.js';
+import { Latest, PROVIDER_LABELS as LABELS, READERS, deployment, installedProviders } from '../state.js';
 import { icon } from '../icons.js';
 import { h, button, heading, panel, field, select, disclosure, confirmAction, errorText, busy, notify, copy, fill, modal, download, relativeTime as when } from '../ui.js';
 import { renderDiff } from '../diff.js';
 import { exportPack, exportPicker } from './skillPacks.js';
 
 const REAPPLY_HINT = 'Re-applies SkillHub’s MCP connection in this tool’s config file if an update overwrote it.';
-const CONNECTION_GROUPS = { codex: 'ChatGPT / Codex', gemini: 'Gemini & Antigravity', claude: 'Claude', cursor: 'Cursor',
-  copilot: 'GitHub Copilot', windsurf: 'Windsurf', cline: 'Cline', roocode: 'Roo Code' };
-// SkillHub syncs skills to these tools but does not write their MCP settings yet.
-// Tools whose MCP settings SkillHub does not write, and why.
+// Tools whose MCP settings SkillHub does not write, and how to add SkillHub by hand.
 const MANUAL_MCP = {
-  copilot: 'Copilot reads MCP servers from VS Code’s mcp.json or the Copilot CLI settings. Add a server with the command SkillHub.exe and the argument mcp-stdio.',
-  cline: 'Cline keeps MCP servers inside its VS Code extension storage. In Cline open MCP Servers › Configure and add the command SkillHub.exe with the argument mcp-stdio.',
-  roocode: 'Roo Code keeps global MCP servers inside its VS Code extension storage. In Roo Code choose Edit Global MCP and add the command SkillHub.exe with the argument mcp-stdio.'
+  copilot: 'Copilot reads MCP servers from VS Code’s mcp.json or the Copilot CLI settings. Add a server with the command SkillHub.exe and the argument mcp-stdio.'
 };
-const FOLDER_ONLY = new Set(Object.keys(MANUAL_MCP));
-// Tier 2: adapters checked against documented paths and test fixtures, not live against an installed copy of the tool.
-const EXPERIMENTAL = new Set(['cursor', 'copilot', 'windsurf', 'cline', 'roocode']);
-const EXPERIMENTAL_NOTE = 'Experimental: built from the tool’s documented folders and tested against fixtures, not yet verified against an installed copy. Feedback welcome.';
-const experimentalBadge = id => EXPERIMENTAL.has(id) && h('span', { class: 'status-badge small muted tier-badge', title: EXPERIMENTAL_NOTE }, 'Experimental');
-const PROVIDER_LABELS = { codex: 'ChatGPT / Codex', gemini: 'Gemini & Antigravity', claude: 'Claude', cursor: 'Cursor',
-  copilot: 'GitHub Copilot', windsurf: 'Windsurf', cline: 'Cline', roocode: 'Roo Code', canonical: 'SkillHub' };
-const PROVIDER_ICONS = { codex: 'codex', gemini: 'gemini', claude: 'claude', cursor: 'cursor', copilot: 'copilot', windsurf: 'windsurf',
-  cline: 'cline', roocode: 'roocode', canonical: 'library', home: 'explore' };
+const PROVIDER_LABELS = { ...LABELS, canonical: 'SkillHub' };
+const PROVIDER_ICONS = { codex: 'codex', gemini: 'gemini', claude: 'claude', canonical: 'library', home: 'explore' };
 // Engine activity kinds, shown as plain-language badges in Recent Operations.
 const ACTIVITY = {
   synced: { label: 'Synced', icon: 'sync', tone: 'ok' },
@@ -37,7 +25,7 @@ const ACTIVITY = {
   error: { label: 'Problem', icon: 'close', tone: 'warn' },
   default: { label: 'Activity', icon: 'info', tone: 'muted' }
 };
-const CLIENT_PROVIDERS = { codex: 'codex', 'gemini-cli': 'gemini', antigravity: 'gemini', 'antigravity-ide': 'gemini', 'claude-code': 'claude', 'claude-desktop': 'claude', cursor: 'cursor', windsurf: 'windsurf' };
+const CLIENT_PROVIDERS = { codex: 'codex', 'gemini-cli': 'gemini', antigravity: 'gemini', 'antigravity-ide': 'gemini', 'claude-code': 'claude', 'claude-desktop': 'claude', cursor: 'cursor' };
 
 export function createSettings(root, app) {
   let tab = 'Connections';
@@ -77,13 +65,15 @@ export function createSettings(root, app) {
     const clients = status.install?.mcp_clients ?? [];
     const installed = installedProviders(app.snapshot.providers);
     const skills = app.snapshot.skills.filter(skill => skill.source_category !== 'system').map(skill => deployment(skill, installed));
-    const groups = Object.entries(CONNECTION_GROUPS).map(([id, label]) => {
+    const groups = Object.entries(LABELS).map(([id, label]) => {
       const items = clients.filter(client => CLIENT_PROVIDERS[client.client_id] === id).map(client => ({
         client, available: Boolean(client.detected ?? (client.file_exists || client.parent_exists))
       }));
       const provider = app.snapshot.providers.find(item => item.provider === id);
-      const synced = skills.filter(skill => skill.synced.includes(id)).length;
-      const issues = skills.filter(skill => skill.issues.includes(id)).length;
+      // Cursor and Copilot load the Claude and Codex folders: a skill reaches them when it is synced to one of those.
+      const via = id in READERS ? provider?.reads_from ?? [] : [id];
+      const synced = skills.filter(skill => via.some(source => skill.synced.includes(source))).length;
+      const issues = skills.filter(skill => via.some(source => skill.issues.includes(source))).length;
       const rank = items.some(item => item.client.is_registered) ? 0
         : items.some(item => item.available) || provider?.is_installed ? 1 : 2;
       return { id, label, items, provider, synced, issues, rank };
@@ -94,14 +84,14 @@ export function createSettings(root, app) {
     fill(content,
       active.length ? h('div', { class: 'connection-list' }, active.map(connectionCard))
         : h('div', { class: 'empty' }, h('h2', {}, 'No AI tools detected'),
-          h('p', { class: 'muted' }, 'Install Codex, Gemini CLI, Antigravity, Claude, or Cursor. SkillHub detects them automatically.')),
+          h('p', { class: 'muted' }, 'Install Codex, Gemini CLI, Antigravity or Claude. SkillHub detects them automatically; Cursor and Copilot load the Claude and Codex folders.')),
       missing.length > 0 && h('details', { class: 'connections-other' },
         h('summary', {}, 'Other supported AI tools not installed on this device (' + missing.length + ')'),
         h('ul', {}, missing.map(group => h('li', { class: 'connection-other-row' },
           h('span', { class: 'provider-mark', 'data-provider': group.id }, icon(group.id)),
-          h('div', {}, h('strong', {}, group.label, ' ', experimentalBadge(group.id)),
-            h('p', { class: 'muted' }, EXPERIMENTAL.has(group.id)
-              ? 'Install ' + group.label + ' and SkillHub syncs skills to its documented folders. ' + EXPERIMENTAL_NOTE
+          h('div', {}, h('strong', {}, group.label),
+            h('p', { class: 'muted' }, group.id in READERS && group.provider?.summary
+              ? group.provider.summary
               : 'Install ' + group.label + ' and SkillHub can connect it from here.')))))),
       githubAccess());
   }
@@ -156,23 +146,24 @@ export function createSettings(root, app) {
     const registered = group.items.filter(item => item.client.is_registered).map(item => item.client.display_name);
     const evidence = group.items.map(item => item.client.install_evidence).find(Boolean);
     const folder = group.provider?.skills_root;
+    const reader = group.id in READERS;
     const skillsLine = h('li', { class: 'capability', 'data-state': group.synced > 0 ? 'ok' : 'muted' }, icon('library'),
       h('span', {}, h('strong', {}, 'Skills folder'), ' ',
-        group.synced > 0
+        reader ? (group.provider?.summary ?? '') + ' ' + group.synced + (group.synced === 1 ? ' skill reaches it.' : ' skills reach it.')
+        : group.synced > 0
           ? group.synced + (group.synced === 1 ? ' skill synced' : ' skills synced') + (folder ? ' to ' + folder.replace(/\\/g, '/').replace(/^.*?\/(\.[^/]+)/, '~/$1') : '')
           : 'No skills synced yet',
         group.issues > 0 && h('span', { class: 'warning' }, ' · ' + group.issues + (group.issues === 1 ? ' needs' : ' need') + ' review')));
     const mcpLine = h('li', { class: 'capability', 'data-state': registered.length ? 'ok' : 'muted' }, icon('plug'),
       h('span', {}, h('strong', {}, 'SkillHub tools (MCP)'), ' ',
-        FOLDER_ONLY.has(group.id) ? MANUAL_MCP[group.id]
+        MANUAL_MCP[group.id] ? MANUAL_MCP[group.id]
         : registered.length ? 'Connected in ' + registered.join(' and ')
           : 'Not connected. Connect below so ' + group.label.split(' ')[0] + ' can create and update skills through SkillHub.'));
     return h('section', { class: 'connection-card', 'data-state': tone, 'aria-label': group.label },
       h('header', { class: 'connection-head' },
         h('span', { class: 'provider-mark', 'data-provider': group.id }, icon(group.id)),
-        h('div', { class: 'connection-title' }, h('h2', {}, group.label, ' ', experimentalBadge(group.id)),
-          evidence && h('p', { class: 'muted' }, evidence),
-          EXPERIMENTAL.has(group.id) && h('p', { class: 'field-help' }, EXPERIMENTAL_NOTE)),
+        h('div', { class: 'connection-title' }, h('h2', {}, group.label),
+          evidence && h('p', { class: 'muted' }, evidence)),
         h('span', { class: 'status-badge ' + tone }, h('span', { class: 'status-badge-dot', 'aria-hidden': 'true' }), state)),
       h('ul', { class: 'capabilities' }, skillsLine, mcpLine),
       group.id === 'claude' && claudeSkillsNote(),

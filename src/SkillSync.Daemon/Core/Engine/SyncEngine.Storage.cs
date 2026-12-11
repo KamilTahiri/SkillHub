@@ -35,7 +35,6 @@ public sealed partial class SyncEngine
                     {
                         "gemini" => entry.LastSynthesizedGeminiDescription,
                         "codex" or "codex_agents" => entry.LastSynthesizedCodexDescription,
-                        "cursor" => entry.LastSynthesizedCursorDescription,
                         _ => null
                     };
                 }
@@ -51,7 +50,7 @@ public sealed partial class SyncEngine
             entry.CanonicalFiles = new Dictionary<string, string>(entry.CanonicalFiles, SkillPaths.Comparer);
         }
         _ledger.Skills = new Dictionary<string, SkillLedgerEntry>(_ledger.Skills, StringComparer.OrdinalIgnoreCase);
-        _ledger.Version = 2;
+        _ledger.Version = Math.Max(_ledger.Version, 2);
     }
 
     private async Task MigrateLegacyStoreAsync()
@@ -154,6 +153,7 @@ public sealed partial class SyncEngine
                 if (snapshot.Markdown is not null)
                 {
                     var model = ParseCanonical(slug, snapshot, null);
+                    RefreshSemanticHash(entry, model, snapshot);
                     PublishSnapshot(model, entry);
                 }
             }

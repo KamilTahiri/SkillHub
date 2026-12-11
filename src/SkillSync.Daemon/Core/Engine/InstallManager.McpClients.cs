@@ -4,6 +4,7 @@ using System.Runtime.Versioning;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Win32;
+using SkillSync.Daemon.Core.Providers;
 
 namespace SkillSync.Daemon.Core.Engine;
 
@@ -12,9 +13,7 @@ public sealed partial class InstallManager
 {
     public IReadOnlyList<McpClientConfigTarget> DiscoverMcpClientConfigTargets()
     {
-        var candidates = new List<(string Id, string Name, string Path, bool IsToml)>();
-
-        // 1. Claude Desktop
+        // Claude Desktop is the one client whose configuration path is resolved in code.
         string claudeDesktopConfigPath;
         if (OperatingSystem.IsWindows())
         {
@@ -30,29 +29,10 @@ public sealed partial class InstallManager
         {
             claudeDesktopConfigPath = Path.Combine(_userHomeRoot, ".config", "Claude", "claude_desktop_config.json");
         }
-        candidates.Add(("claude-desktop", "Claude Desktop", claudeDesktopConfigPath, false));
-
-        // 2. Claude Code (~/.claude.json)
-        candidates.Add(("claude-code", "Claude Code", Path.Combine(_userHomeRoot, ".claude.json"), false));
-
-        // 3. Gemini CLI (~/.gemini/settings.json)
-        candidates.Add(("gemini-cli", "Google Gemini CLI", Path.Combine(_userHomeRoot, ".gemini", "settings.json"), false));
-
-        // 4. Google Antigravity. The IDE and current CLI read global MCP servers from ~/.gemini/config/mcp_config.json;
-        //    older builds read ~/.gemini/antigravity/mcp_config.json, which stays supported.
-        candidates.Add(("antigravity-ide", "Antigravity IDE & CLI", Path.Combine(_userHomeRoot, ".gemini", "config", "mcp_config.json"), false));
-        candidates.Add(("antigravity", "Google Antigravity (older builds)", Path.Combine(_userHomeRoot, ".gemini", "antigravity", "mcp_config.json"), false));
-
-        // 5. Cursor IDE (~/.cursor/mcp.json)
-        candidates.Add(("cursor", "Cursor", Path.Combine(_userHomeRoot, ".cursor", "mcp.json"), false));
-
-        // 6. Windsurf (~/.codeium/windsurf/mcp_config.json, the Claude Desktop "mcpServers" schema per Windsurf's docs).
-        //    Experimental: checked against the documented path, not against an installed Windsurf.
-        //    Cline and Roo Code keep MCP settings inside their VS Code extension storage, so they are registered by hand.
-        candidates.Add(("windsurf", "Windsurf", Path.Combine(_userHomeRoot, ".codeium", "windsurf", "mcp_config.json"), false));
-
-        // 6. OpenAI Codex (~/.codex/config.toml)
-        candidates.Add(("codex", "ChatGPT / OpenAI Codex", Path.Combine(_userHomeRoot, ".codex", "config.toml"), true));
+        var candidates = ProviderRegistry.All.SelectMany(provider => provider.McpClients).Select(client => (
+            client.Id, client.DisplayName,
+            client.HomeRelativePath is { } relative ? Path.Combine(_userHomeRoot, relative.Replace('/', Path.DirectorySeparatorChar)) : claudeDesktopConfigPath,
+            client.Toml)).ToList();
 
         var results = new List<McpClientConfigTarget>(candidates.Count);
         foreach (var (id, name, path, isToml) in candidates)

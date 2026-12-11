@@ -125,8 +125,6 @@ public static class McpToolDefinitions
                     "instructions_markdown": { "type": "string", "minLength": 1, "description": "Markdown body without frontmatter." },
                     "tags": { "type": "array", "items": { "type": "string" }, "description": "Replaces all tags: 1-3 existing lowercase tags (list_tags). Omit on minor edits." },
                     "allowed_tools": { "type": "array", "items": { "type": "string" }, "description": "Claude allowed-tools patterns." },
-                    "cursor_globs": { "type": "array", "items": { "type": "string" } },
-                    "cursor_always_apply": { "type": "boolean" },
                     "files": { "type": "object", "description": "Companion files keyed by path under scripts/, resources/, references/ or examples/; value is the text, or null to delete." }
                   },
                   "required": ["name"],
@@ -157,11 +155,9 @@ public static class McpToolDefinitions
                     "scope": { "type": "string", "enum": ["global", "project", "off"] },
                     "providers": {
                       "type": "object",
-                      "properties": {
-                        "claude": { "type": "boolean" }, "gemini": { "type": "boolean" }, "codex": { "type": "boolean" }, "cursor": { "type": "boolean" },
-                        "copilot": { "type": "boolean" }, "windsurf": { "type": "boolean" }, "cline": { "type": "boolean" }, "roocode": { "type": "boolean" }
-                      },
-                      "additionalProperties": false
+                      "properties": { "claude": { "type": "boolean" }, "gemini": { "type": "boolean" }, "codex": { "type": "boolean" } },
+                      "additionalProperties": false,
+                      "description": "Cursor and Copilot load the Claude and Codex folders."
                     }
                   },
                   "additionalProperties": false
@@ -220,7 +216,7 @@ public static class McpToolDefinitions
                     "sources": { "type": "array", "items": { "type": "string" } },
                     "mode": { "type": "string", "enum": ["add", "remove", "replace"], "description": "Default add." },
                     "make_project_only": { "type": "boolean", "description": "Also move the selected skills to Project-only scope." },
-                    "targets": { "type": "array", "items": { "type": "string", "enum": ["claude", "codex", "gemini", "cursor", "copilot", "windsurf", "cline", "roocode"] }, "description": "Default claude, codex, gemini, cursor." },
+                    "targets": { "type": "array", "items": { "type": "string", "enum": ["claude", "codex", "gemini"] }, "description": "Default all three." },
                     "keep_local": { "type": "boolean", "description": "List generated folders in .git/info/exclude (default true)." },
                     "umbrella": { "type": "boolean" },
                     "name": { "type": "string", "description": "Display name of a new project." },
@@ -277,7 +273,7 @@ public static class McpToolDefinitions
                     "scope": { "type": "string", "enum": ["project", "global", "off"], "description": "Default: project when projects is given, else global." },
                     "projects": { "type": "array", "items": { "type": "string" }, "description": "Project ids, names or absolute folder paths." },
                     "tags": { "type": "array", "items": { "type": "string" } },
-                    "providers": { "type": "array", "items": { "type": "string", "enum": ["claude", "gemini", "codex", "cursor", "copilot", "windsurf"] }, "description": "Default: the detected AI tools. [] keeps it in SkillHub only." },
+                    "providers": { "type": "array", "items": { "type": "string", "enum": ["claude", "gemini", "codex"] }, "description": "Default: the detected AI tools. [] keeps it in SkillHub only." },
                     "confirm_scripts": { "type": "boolean", "description": "Only after the user agreed to import its scripts." }
                   },
                   "additionalProperties": false

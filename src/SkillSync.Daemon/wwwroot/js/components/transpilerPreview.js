@@ -20,7 +20,7 @@ export function showProviderPreview(draft, { saved, providers = [] } = {}) {
     const copyOutput = button('Copy output', () => copy(code.textContent));
     function change() {
       const target = chooser.value;
-      const suffix = target === 'cursor' ? draft.name + '.mdc' : draft.name + '/SKILL.md';
+      const suffix = draft.name + '/SKILL.md';
       const effective = result.effective_paths?.[target] ??
         draft.destinations?.filter(item => item.provider === target).map(item => item.path);
       const roots = providers.filter(provider => provider.provider === target).map(provider => provider.skills_root + '/' + suffix);
@@ -28,7 +28,6 @@ export function showProviderPreview(draft, { saved, providers = [] } = {}) {
       code.textContent = outputs[target] ?? 'No output was returned for this target.';
       warning.textContent = target === 'codex' ? 'Codex output uses the concise description and may shorten it.'
         : target === 'gemini' ? 'Gemini combines the description and activation guidance.'
-        : target === 'cursor' ? 'Cursor output uses rule metadata. Referenced files remain in the canonical bundle.'
         : target === 'claude' ? 'Claude output includes its allowed tools and model when set.' : 'This is the canonical skill document.';
     }
     chooser.addEventListener('change', change);

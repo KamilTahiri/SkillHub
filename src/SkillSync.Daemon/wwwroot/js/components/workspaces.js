@@ -7,8 +7,7 @@ import { appearanceFor, skillBadge } from '../skillBadge.js';
 
 /**
  * Projects: give a repository its own skill set. SkillHub writes the chosen skills into the project's
- * .claude/skills, .agents/skills, .gemini/skills and .cursor/rules folders (plus .github/skills, .windsurf/skills, .clinerules
- * or .roo/rules when chosen) and keeps them current.
+ * .claude/skills, .agents/skills and .gemini/skills folders and keeps them current. Cursor and Copilot read those folders.
  */
 export function createWorkspaces(root, app) {
   const jobs = new Latest();
@@ -46,7 +45,7 @@ export function createWorkspaces(root, app) {
       body.replaceChildren(h('div', { class: 'empty workspaces-empty' }, icon('library'),
         h('h2', {}, 'No projects yet'),
         h('p', { class: 'muted' }, 'Add a project folder, choose the skills it needs, and SkillHub writes them into ' +
-          '.claude/skills, .agents/skills, .gemini/skills and .cursor/rules inside that project (.github/skills and others are optional). ' +
+          '.claude/skills, .agents/skills and .gemini/skills inside that project, which Cursor and Copilot also read. ' +
           'Niche packs work best as Project-only skills: they stay out of your other chats and appear only here.'),
         button([icon('plus'), 'Add your first project'], () => addProject(), 'primary')));
       return;
@@ -248,7 +247,7 @@ export function createWorkspaces(root, app) {
       data.targets.map(target => h('label', { class: 'chip-toggle' },
         h('input', { type: 'checkbox', checked: targets.has(target.id), 'data-target': target.id,
           onchange: event => { if (event.target.checked) targets.add(target.id); else targets.delete(target.id); dirty(); } }),
-        target.label, target.experimental && h('span', { class: 'tier-badge-inline', title: 'Experimental: documented path, not yet verified against an installed copy' }, ' · experimental'))));
+        target.label)));
     const redundantAll = library.filter(skill => servedGlobal.has(skillKey(skill)) && !skill.is_catalog_only);
     const fixAll = redundantAll.length > 1 && button('Make all ' + redundantAll.length + ' Project-only', event => busy(event.currentTarget, async () => {
       await applyScope(app, { names: redundantAll.map(skill => skill.name) }, 'project');
@@ -306,7 +305,7 @@ export function createWorkspaces(root, app) {
         activeList),
       layoutGroup(workspace, value => { umbrella = value; dirty(); }),
       h('div', { class: 'settings-group' }, h('h3', {}, 'Write skills to'), targetBoxes,
-        h('small', { class: 'field-help' }, 'Claude, Codex/Antigravity, Gemini and Cursor are written by default. Copilot, Windsurf, Cline and Roo Code are experimental and opt-in; Cline and Roo Code load every rule into every task.')),
+        h('small', { class: 'field-help' }, 'Claude, Codex/Antigravity and Gemini are written by default. Cursor and Copilot read the Claude and agents folders.')),
       h('div', { class: 'settings-group' }, h('h3', {}, 'Git'),
         h('label', { class: 'checkbox-row' }, keepLocalBox, ' Keep local (add generated skill folders to .git/info/exclude)'),
         h('small', { class: 'field-help' }, workspace.git_repo

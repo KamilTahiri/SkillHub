@@ -113,16 +113,6 @@ public static class ContentHasher
                 codex = new
                 {
                     enabled = model.Targets.Codex.Enabled
-                },
-                cursor = new
-                {
-                    enabled = model.Targets.Cursor.Enabled,
-                    globs = (model.Targets.Cursor.Globs ?? [])
-                        .Select(g => g.Trim())
-                        .Where(g => !string.IsNullOrEmpty(g))
-                        .OrderBy(g => g, StringComparer.Ordinal)
-                        .ToArray(),
-                    always_apply = model.Targets.Cursor.AlwaysApply
                 }
             },
             instructions = NormalizeLineEndings(model.InstructionsMarkdown ?? string.Empty),
@@ -136,15 +126,7 @@ public static class ContentHasher
                 .ToArray()
         };
 
-        var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(canonicalProjection);
-        // Targets added later only affect the hash when they differ from their defaults, so existing skills keep their hashes.
-        var extra = new List<string>();
-        if (!model.Targets.Copilot.Enabled) extra.Add("copilot=off");
-        if (!model.Targets.Windsurf.Enabled) extra.Add("windsurf=off");
-        if (model.Targets.Cline.Enabled) extra.Add("cline=on");
-        if (model.Targets.RooCode.Enabled) extra.Add("roocode=on");
-        if (extra.Count > 0) jsonBytes = [.. jsonBytes, .. System.Text.Encoding.UTF8.GetBytes("|" + string.Join(',', extra))];
-        var hash = SHA256.HashData(jsonBytes);
+        var hash = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(canonicalProjection));
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
 }

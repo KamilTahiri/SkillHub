@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using System.Threading.Channels;
 using SkillSync.Daemon.Core.Engine;
 using SkillSync.Daemon.Core.Models;
+using SkillSync.Daemon.Core.Providers;
 using SkillSync.Daemon.Desktop;
 using SkillSync.Daemon.Mcp;
 using SkillSync.Daemon.Watchers;
@@ -92,8 +93,7 @@ public static class SkillRestEndpoints
             workspaces = workspaces.List(),
             targets = WorkspaceTargets.All.Select(target => new
             {
-                id = target, label = WorkspaceTargets.Label(target), experimental = WorkspaceTargets.IsExperimental(target),
-                @default = WorkspaceTargets.Defaults.Contains(target)
+                id = target, label = WorkspaceTargets.Label(target), @default = WorkspaceTargets.Defaults.Contains(target)
             })
         }, WebJsonOptions));
         api.MapPost("/workspaces", async (WorkspaceCreateRequest request, WorkspaceService workspaces, CancellationToken ct) =>
@@ -316,19 +316,17 @@ public static class SkillRestEndpoints
         });
 
         // 2. Discovered Providers List
+        // Skill targets first (with their folders), then tools that only read those folders (Cursor, Copilot).
         api.MapGet("/providers", (ProviderDiscoveryService discovery) =>
         {
-            var list = discovery.DiscoverProviders().Select(p => new
-            {
-                provider = p.Provider.ToString().ToLowerInvariant(),
-                display_name = p.DisplayName,
-                provider_root = p.ProviderRootDirectory,
-                skills_root = p.SkillsRootDirectory,
-                is_installed = p.IsInstalled,
-                file_pattern = p.FilePatternDescription
-            });
-
-            return Results.Ok(list);
+            var targets = discovery.DiscoverProviders().Select(p => new ProviderListing(
+                p.Provider.ToString().ToLowerInvariant(),
+                p.Provider == ProviderType.Canonical ? p.DisplayName : ProviderRegistry.Get(p.Provider).DisplayName,
+                p.ProviderRootDirectory, p.SkillsRootDirectory, p.IsInstalled, p.FilePatternDescription, true, [],
+                p.Provider == ProviderType.Canonical ? null : ProviderRegistry.Get(p.Provider).Summary));
+            var readers = ProviderRegistry.All.Where(provider => !provider.IsSkillTarget).Select(provider => new ProviderListing(
+                provider.Key, provider.DisplayName, null, null, discovery.IsInstalled(provider), null, false, provider.ReadsSkillsOf, provider.Summary));
+            return Results.Json(targets.Concat(readers), WebJsonOptions);
         });
 
         api.MapPost("/providers/{providerName}/initialize", async (
@@ -567,12 +565,6 @@ public static class SkillRestEndpoints
                         current.Targets.Gemini.Enabled = model.Targets.Gemini.Enabled;
                     if (targets.TryGetProperty("codex", out var codex) && codex.TryGetProperty("enabled", out _))
                         current.Targets.Codex.Enabled = model.Targets.Codex.Enabled;
-                    if (targets.TryGetProperty("cursor", out var cursor))
-                    {
-                        if (cursor.TryGetProperty("enabled", out _)) current.Targets.Cursor.Enabled = model.Targets.Cursor.Enabled;
-                        if (cursor.TryGetProperty("globs", out _)) current.Targets.Cursor.Globs = model.Targets.Cursor.Globs;
-                        if (cursor.TryGetProperty("always_apply", out _)) current.Targets.Cursor.AlwaysApply = model.Targets.Cursor.AlwaysApply;
-                    }
                 }
             }, "webui:update", ct, model.Revision).ConfigureAwait(false);
             return SkillResult(engine, saved);
@@ -732,6 +724,9 @@ public static class SkillRestEndpoints
         Results.Ok(new { skill, transpiled_previews = engine.PreviewAllTranspilations(skill) });
 }
 
+/// <summary>One row of <c>GET /providers</c>: a tool that receives skills, or one that reads another tool's folders (<c>reads_from</c>).</summary>
+public sealed record ProviderListing(string Provider, string DisplayName, string? ProviderRoot, string? SkillsRoot, bool IsInstalled,
+    string? FilePattern, bool ReceivesSkills, IReadOnlyList<string> ReadsFrom, string? Summary);
 public sealed record ProviderToggleRequest(bool Enabled);
 public sealed record SkillAppearanceRequest(string Key, string? Icon, string? Image, bool? Reset);
 public sealed record ClientConfigurationRequest(string Action);

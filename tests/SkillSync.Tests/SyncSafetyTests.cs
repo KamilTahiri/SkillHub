@@ -135,7 +135,6 @@ public sealed class SyncSafetyTests : IDisposable
         var skill = Fixture();
         skill.SetEnabledFor(ProviderType.Gemini, false);
         skill.SetEnabledFor(ProviderType.Codex, false);
-        skill.SetEnabledFor(ProviderType.Cursor, false);
         await engine.CreateSkillAsync(skill, "test");
         Assert.Single(engine.ListSkills(category: "synced"));
 
@@ -271,7 +270,7 @@ public sealed class SyncSafetyTests : IDisposable
     }
 
     [Fact]
-    public async Task OfflineEdit_FromSecondCodexRoot_IsIngestedAndMirroredAfterRestart()
+    public async Task OfflineEdit_FromAntigravityMirror_IsIngestedAndMirroredAfterRestart()
     {
         var discovery = CreateDiscovery(mirrors: true);
         var model = Fixture();
@@ -280,17 +279,18 @@ public sealed class SyncSafetyTests : IDisposable
             await first.CreateSkillAsync(model, "test");
         }
         var agents = Path.Combine(_root, ".agents", "skills", model.Name, "SKILL.md");
-        var codex = Path.Combine(_root, ".codex", "skills", model.Name, "SKILL.md");
+        var gemini = Path.Combine(_root, ".gemini", "skills", model.Name, "SKILL.md");
         var antigravity = Path.Combine(_root, ".gemini", "antigravity", "skills", model.Name, "SKILL.md");
-        await File.WriteAllTextAsync(agents, (await File.ReadAllTextAsync(agents)).Replace("Original instructions.", "Offline Agents edit."));
+        await File.WriteAllTextAsync(antigravity, (await File.ReadAllTextAsync(antigravity)).Replace("Original instructions.", "Offline Agents edit."));
 
         await using var restarted = new SyncEngine(discovery);
         await restarted.SynchronizeAllAsync();
         var saved = Assert.IsType<CanonicalSkillModel>(restarted.GetSkill(model.Name));
         Assert.Contains("Offline Agents edit.", saved.InstructionsMarkdown);
-        Assert.Contains("Offline Agents edit.", await File.ReadAllTextAsync(codex));
-        Assert.Contains("Offline Agents edit.", await File.ReadAllTextAsync(antigravity));
-        Assert.Equal(2, saved.Destinations.Count(destination => destination.Provider == "codex"));
+        Assert.Contains("Offline Agents edit.", await File.ReadAllTextAsync(agents));
+        Assert.Contains("Offline Agents edit.", await File.ReadAllTextAsync(gemini));
+        Assert.False(File.Exists(Path.Combine(_root, ".codex", "skills", model.Name, "SKILL.md")));
+        Assert.Equal(1, saved.Destinations.Count(destination => destination.Provider == "codex"));
         Assert.Equal(2, saved.Destinations.Count(destination => destination.Provider == "gemini"));
         var ledger = await File.ReadAllTextAsync(discovery.LedgerFilePath);
         await restarted.SynchronizeAllAsync();
@@ -303,7 +303,8 @@ public sealed class SyncSafetyTests : IDisposable
         var discovery = CreateDiscovery(mirrors: true);
         await using var engine = new SyncEngine(discovery);
         var model = await engine.CreateSkillAsync(Fixture(), "test");
-        var paths = discovery.GetAllCodexSkillDirectories(model.Name).Select(directory => Path.Combine(directory, "SKILL.md")).ToArray();
+        var paths = discovery.GetSkillFilePaths(ProviderType.Gemini, model.Name).ToArray();
+        Assert.Equal(2, paths.Length);
         for (var index = 0; index < paths.Length; index++)
         {
             await File.WriteAllTextAsync(paths[index], (await File.ReadAllTextAsync(paths[index])).Replace("Original instructions.", $"Provider edit {index}."));
@@ -315,7 +316,7 @@ public sealed class SyncSafetyTests : IDisposable
         Assert.Contains("Original instructions.", current.InstructionsMarkdown);
         Assert.Contains("Provider edit 0.", await File.ReadAllTextAsync(paths[0]));
         Assert.Contains("Provider edit 1.", await File.ReadAllTextAsync(paths[1]));
-        Assert.Equal(2, current.Destinations.Count(target => target.Provider == "codex" && target.State == "conflict"));
+        Assert.Equal(2, current.Destinations.Count(target => target.Provider == "gemini" && target.State == "conflict"));
         Assert.Equal(2, Directory.GetFiles(Path.Combine(discovery.ConflictsRoot, model.Name), "*.json").Length);
     }
 
@@ -493,7 +494,7 @@ public sealed class SyncSafetyTests : IDisposable
         Assert.False(File.Exists(gemini));
         Assert.Equal("not tracked by the v1 ledger", await File.ReadAllTextAsync(unknown));
         Assert.Equal(document, await File.ReadAllTextAsync(Path.Combine(legacy, "SKILL.md")));
-        Assert.Equal(2, JsonSerializer.Deserialize<SyncLedger>(await File.ReadAllTextAsync(discovery.LedgerFilePath))!.Version);
+        Assert.Equal(SyncEngine.CurrentLedgerVersion, JsonSerializer.Deserialize<SyncLedger>(await File.ReadAllTextAsync(discovery.LedgerFilePath))!.Version);
     }
 
     public void Dispose()

@@ -6,7 +6,7 @@ namespace SkillSync.Daemon.Core.Models;
 public sealed class SyncLedger
 {
     [JsonPropertyName("version")]
-    public int Version { get; set; } = 2;
+    public int Version { get; set; } = 3;
 
     [JsonPropertyName("skills")]
     public Dictionary<string, SkillLedgerEntry> Skills { get; set; } = new(StringComparer.OrdinalIgnoreCase);
@@ -36,9 +36,6 @@ public sealed class SkillLedgerEntry
 
     [JsonPropertyName("lastSynthesizedCodexDescription")]
     public string? LastSynthesizedCodexDescription { get; set; }
-
-    [JsonPropertyName("lastSynthesizedCursorDescription")]
-    public string? LastSynthesizedCursorDescription { get; set; }
 
     [JsonPropertyName("targets")]
     public Dictionary<string, TargetFileLedger> Targets { get; set; } = new(SkillPaths.Comparer);

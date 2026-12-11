@@ -170,18 +170,18 @@ public sealed class LibraryScopeAndProjectsTests : IDisposable
         Assert.Equal(2, first["project"]!["also_global"]!.AsArray().Count);
         Assert.Contains("make_project_only", first["message"]!.GetValue<string>());
         Assert.False(File.Exists(Path.Combine(project, ".claude", "skills", "roblox-ui", "SKILL.md")));
-        Assert.False(File.Exists(Path.Combine(project, ".cursor", "rules", "roblox-audio.mdc")));
+        Assert.False(File.Exists(Path.Combine(project, ".agents", "skills", "roblox-audio", "SKILL.md")));
         Assert.True(File.Exists(GeminiCopy("roblox-ui")));
 
         // Fix: move the pack to Project-only from the same call; now the project gets its copies.
         var second = await Call(rpc, "configure_project", new { path = project, sources = new[] { "acme/roblox" }, make_project_only = true });
         Assert.Empty(second["project"]!["also_global"]!.AsArray());
-        Assert.True(File.Exists(Path.Combine(project, ".cursor", "rules", "roblox-audio.mdc")));
+        Assert.True(File.Exists(Path.Combine(project, ".agents", "skills", "roblox-audio", "SKILL.md")));
         var exclude = File.ReadAllText(Path.Combine(project, ".git", "info", "exclude"));
         Assert.Contains("*.log", exclude);
         Assert.Contains(GitExclude.Begin, exclude);
         Assert.Contains("/.claude/skills/roblox-ui/", exclude);
-        Assert.Contains("/.cursor/rules/roblox-audio.mdc", exclude);
+        Assert.Contains("/.agents/skills/roblox-audio/", exclude);
         Assert.False(File.Exists(GeminiCopy("roblox-ui")));
         Assert.True(File.Exists(Path.Combine(project, ".gemini", "skills", "roblox-ui", "SKILL.md")));
         Assert.DoesNotContain(LearningFooter.Start, File.ReadAllText(Path.Combine(project, ".claude", "skills", "roblox-ui", "SKILL.md")));

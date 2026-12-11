@@ -22,7 +22,7 @@ public static class BootstrapManager
             SourceCategory = "system",
             OriginProvider = "SkillHub System",
             Description = "Rules for managing AI skills through the SkillHub MCP server: creating, editing, tagging, importing, scoping or deleting skills, project skill sets and library audits.",
-            WhenToUse = "Use before any SkillHub tool call that changes skills, tags or projects, before importing a community skill, and when editing files in ~/.claude/skills, ~/.gemini/skills, ~/.codex/skills, ~/.agents/skills or .cursor/rules. Read the full SKILL.md first.",
+            WhenToUse = "Use before any SkillHub tool call that changes skills, tags or projects, before importing a community skill, and when editing files in ~/.claude/skills, ~/.gemini/skills or ~/.agents/skills. Read the full SKILL.md first.",
             SummaryShort = "Rules for managing skills through SkillHub's MCP tools; read before changing skills, tags, projects or imports.",
             Tags = ["system", "skillhub", "meta-skill"],
             Targets = new SkillTargetsConfig
@@ -33,9 +33,7 @@ public static class BootstrapManager
                     AllowedTools = McpToolNames.Select(name => "mcp__skillhub__" + name).ToList()
                 },
                 Gemini = new GeminiTargetConfig { Enabled = true },
-                Codex = new CodexTargetConfig { Enabled = true },
-                // Agent-requested in Cursor: loaded by its description, never injected into every chat.
-                Cursor = new CursorTargetConfig { Enabled = true, Globs = [], AlwaysApply = false }
+                Codex = new CodexTargetConfig { Enabled = true }
             },
             InstructionsMarkdown =
                 """

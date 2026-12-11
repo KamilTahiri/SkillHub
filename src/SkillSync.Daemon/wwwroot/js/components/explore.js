@@ -573,9 +573,7 @@ export function createExplore(root, app) {
     }
     const files = review.supporting_paths ?? Object.keys(review.supporting_files ?? {});
     const excluded = review.excluded_paths ?? [];
-    const capability = h('p', { class: 'capability-note', hidden: true }, icon('info'),
-      'Cursor receives the main file only. The ' + files.length + ' bundled ' + (files.length === 1 ? 'file stays' : 'files stay') + ' in your library and other providers.');
-    const deploy = deployChips(() => { capability.hidden = !(files.length && deploy.selected().includes('cursor')); });
+    const deploy = deployChips();
     const feedback = h('div', { role: 'status' });
 
     const apply = button('+ Add this skill', () => {
@@ -667,7 +665,6 @@ export function createExplore(root, app) {
     const header = h('header', { class: 'preview-header' }, metadata, scriptReview);
     const footer = h('footer', { class: 'review-footer', 'aria-label': 'Import options' },
       h('div', { class: 'review-footer-options' }, h('label', { class: 'field' }, h('span', {}, 'Save as'), name, nameHint), deploy.node),
-      capability,
       h('div', { class: 'preview-actions' }, h('div', { class: 'preview-feedback' }, feedback,
         h('span', { class: 'muted per-skill-note' }, 'Imports only this skill. Tick skills in the list to add several at once.')), apply));
     checkName();

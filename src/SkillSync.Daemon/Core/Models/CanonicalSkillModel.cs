@@ -183,17 +183,7 @@ public sealed class CanonicalSkillModel
                 Codex = new CodexTargetConfig
                 {
                     Enabled = Targets.Codex.Enabled
-                },
-                Cursor = new CursorTargetConfig
-                {
-                    Enabled = Targets.Cursor.Enabled,
-                    Globs = [.. Targets.Cursor.Globs],
-                    AlwaysApply = Targets.Cursor.AlwaysApply
-                },
-                Copilot = new SimpleTargetConfig { Enabled = Targets.Copilot.Enabled },
-                Windsurf = new SimpleTargetConfig { Enabled = Targets.Windsurf.Enabled },
-                Cline = new SimpleTargetConfig { Enabled = Targets.Cline.Enabled },
-                RooCode = new SimpleTargetConfig { Enabled = Targets.RooCode.Enabled }
+                }
             },
             // Metadata is small and carries scope and import provenance, which list views need.
             Passthrough = CopyMetadata(Passthrough),
@@ -270,11 +260,6 @@ public sealed class CanonicalSkillModel
         ProviderType.Claude => Targets.Claude.Enabled,
         ProviderType.Gemini => Targets.Gemini.Enabled,
         ProviderType.Codex => Targets.Codex.Enabled,
-        ProviderType.Cursor => Targets.Cursor.Enabled,
-        ProviderType.Copilot => Targets.Copilot.Enabled,
-        ProviderType.Windsurf => Targets.Windsurf.Enabled,
-        ProviderType.Cline => Targets.Cline.Enabled,
-        ProviderType.RooCode => Targets.RooCode.Enabled,
         _ => true
     };
 
@@ -290,21 +275,6 @@ public sealed class CanonicalSkillModel
                 break;
             case ProviderType.Codex:
                 Targets.Codex.Enabled = enabled;
-                break;
-            case ProviderType.Cursor:
-                Targets.Cursor.Enabled = enabled;
-                break;
-            case ProviderType.Copilot:
-                Targets.Copilot.Enabled = enabled;
-                break;
-            case ProviderType.Windsurf:
-                Targets.Windsurf.Enabled = enabled;
-                break;
-            case ProviderType.Cline:
-                Targets.Cline.Enabled = enabled;
-                break;
-            case ProviderType.RooCode:
-                Targets.RooCode.Enabled = enabled;
                 break;
         }
     }
@@ -323,35 +293,6 @@ public sealed class SkillTargetsConfig
     [YamlMember(Alias = "codex")]
     [JsonPropertyName("codex")]
     public CodexTargetConfig Codex { get; set; } = new();
-
-    [YamlMember(Alias = "cursor")]
-    [JsonPropertyName("cursor")]
-    public CursorTargetConfig Cursor { get; set; } = new();
-
-    // Copilot and Windsurf load skills on demand, so they are on by default. Cline and Roo Code load every rule into
-    // every conversation, so skills reach them only when the user turns them on.
-    [YamlMember(Alias = "copilot")]
-    [JsonPropertyName("copilot")]
-    public SimpleTargetConfig Copilot { get; set; } = new() { Enabled = true };
-
-    [YamlMember(Alias = "windsurf")]
-    [JsonPropertyName("windsurf")]
-    public SimpleTargetConfig Windsurf { get; set; } = new() { Enabled = true };
-
-    [YamlMember(Alias = "cline")]
-    [JsonPropertyName("cline")]
-    public SimpleTargetConfig Cline { get; set; } = new() { Enabled = false };
-
-    [YamlMember(Alias = "roocode")]
-    [JsonPropertyName("roocode")]
-    public SimpleTargetConfig RooCode { get; set; } = new() { Enabled = false };
-}
-
-public sealed class SimpleTargetConfig
-{
-    [YamlMember(Alias = "enabled")]
-    [JsonPropertyName("enabled")]
-    public bool Enabled { get; set; }
 }
 
 public sealed class ClaudeTargetConfig
@@ -381,19 +322,4 @@ public sealed class CodexTargetConfig
     [YamlMember(Alias = "enabled")]
     [JsonPropertyName("enabled")]
     public bool Enabled { get; set; } = true;
-}
-
-public sealed class CursorTargetConfig
-{
-    [YamlMember(Alias = "enabled")]
-    [JsonPropertyName("enabled")]
-    public bool Enabled { get; set; } = true;
-
-    [YamlMember(Alias = "globs")]
-    [JsonPropertyName("globs")]
-    public List<string> Globs { get; set; } = ["**/*"];
-
-    [YamlMember(Alias = "always_apply")]
-    [JsonPropertyName("always_apply")]
-    public bool AlwaysApply { get; set; }
 }

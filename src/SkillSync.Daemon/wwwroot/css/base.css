@@ -36,9 +36,6 @@ html {
   --p-claude: #d97757;
   --p-cursor: #8b8fa3;
   --p-copilot: #8b8fa3;
-  --p-windsurf: #3ec9b6;
-  --p-cline: #8b8fa3;
-  --p-roocode: #e8a33d;
   --mono: "Cascadia Mono", Consolas, monospace;
 }
 html[data-theme="light"] {

@@ -81,16 +81,16 @@ public sealed class ReleaseElevenTests : IDisposable
     {
         await using var engine = new SyncEngine(new ProviderDiscoveryService(_root));
         var model = Skill("ui-polish", "Use when styling pages.");
-        model.Targets.Cursor.Enabled = false;
+        model.Targets.Gemini.Enabled = false;
         await engine.CreateSkillAsync(model, "test");
         using var workspaces = new WorkspaceService(engine, engine.Discovery);
         var project = Path.Combine(_projects, "site");
         Directory.CreateDirectory(project);
         var registered = await workspaces.RegisterAsync(project, null);
-        await workspaces.UpdateAsync(registered.Id, ["ui-polish"], ["claude", "cursor"], null);
+        await workspaces.UpdateAsync(registered.Id, ["ui-polish"], ["claude", "gemini"], null);
 
         Assert.False(File.Exists(Copy(project, "ui-polish")));
-        Assert.True(File.Exists(Path.Combine(project, ".cursor", "rules", "ui-polish.mdc")));
+        Assert.True(File.Exists(Path.Combine(project, ".gemini", "skills", "ui-polish", "SKILL.md")));
     }
 
     [Fact]

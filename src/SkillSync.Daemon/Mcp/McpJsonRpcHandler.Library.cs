@@ -32,6 +32,8 @@ public sealed partial class McpJsonRpcHandler
             },
             collisions = report.Collisions,
             missing_references = report.MissingReferences,
+            // SkillHub 2.0 stopped writing some folders; copies there that someone edited were left in place.
+            retired_copies_kept = _syncEngine.RetiredCopies is { Kept.Count: > 0 } retired ? retired.Kept : null,
             skills = report.Skills.Where(skill => all || skill.Findings.Count > 0).Select(skill => new
             {
                 skill.Name, skill.Score, skill.Scope, skill.Pack,

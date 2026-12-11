@@ -26,13 +26,7 @@ public sealed class TranspilerRoundTripTests
                     Model = "sonnet"
                 },
                 Gemini = new GeminiTargetConfig { Enabled = true },
-                Codex = new CodexTargetConfig { Enabled = true },
-                Cursor = new CursorTargetConfig
-                {
-                    Enabled = true,
-                    Globs = ["*.cs", "*.ts"],
-                    AlwaysApply = false
-                }
+                Codex = new CodexTargetConfig { Enabled = true }
             },
             InstructionsMarkdown = "# Git Commit Helper\n\nRun `./scripts/analyze-diff.sh` before staging."
         };
@@ -68,11 +62,9 @@ public sealed class TranspilerRoundTripTests
         // Verify updated instructions took effect
         Assert.Contains("--strict", merged.InstructionsMarkdown);
 
-        // Verify Claude, Cursor, and Codex metadata were NOT lost
+        // Verify Claude and Codex metadata were NOT lost
         Assert.Equal(["Bash(git status:*)", "Bash(git diff:*)", "Read"], merged.Targets.Claude.AllowedTools);
         Assert.Equal("sonnet", merged.Targets.Claude.Model);
-        Assert.Equal(["*.cs", "*.ts"], merged.Targets.Cursor.Globs);
-        Assert.False(merged.Targets.Cursor.AlwaysApply);
         Assert.Equal("Conventional commit message generator and atomic diff stager.", merged.SummaryShort);
         Assert.Equal(["git", "workflow"], merged.Tags);
     }
@@ -97,29 +89,4 @@ public sealed class TranspilerRoundTripTests
         Assert.Equal(original.Targets.Claude.AllowedTools, merged.Targets.Claude.AllowedTools);
         Assert.Contains("Verify branch name.", merged.InstructionsMarkdown);
     }
-
-    [Fact]
-    public void CursorMdcTranspiler_RewritesRelativeScriptPaths_AndReversesOnInboundMerge()
-    {
-        var original = CreateSampleRichCanonicalSkill();
-        var cursorTranspiler = new CursorMdcTranspiler();
-        const string canonicalSkillDir = "C:/Users/dev/.skillsync/skills/git-commit-helper";
-
-        var mdcContent = cursorTranspiler.TranspileOutbound(original, canonicalSkillDir);
-
-        Assert.Contains("alwaysApply: false", mdcContent);
-        Assert.Contains("C:/Users/dev/.skillsync/skills/git-commit-helper/scripts/analyze-diff.sh", mdcContent);
-
-        // Simulate editing globs and body in Cursor .mdc file
-        var editedMdc = mdcContent.Replace("alwaysApply: false", "alwaysApply: true", StringComparison.Ordinal);
-
-        var merged = cursorTranspiler.MergeInbound("git-commit-helper", editedMdc, original, null, canonicalSkillDir);
-
-        Assert.True(merged.Targets.Cursor.AlwaysApply);
-        // Relative script path restored in Canonical Markdown body
-        Assert.Contains("`scripts/analyze-diff.sh`", merged.InstructionsMarkdown);
-        // Claude allowed-tools preserved
-        Assert.Equal(original.Targets.Claude.AllowedTools, merged.Targets.Claude.AllowedTools);
-    }
 }
-

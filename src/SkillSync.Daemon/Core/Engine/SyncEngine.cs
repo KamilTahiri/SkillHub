@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Threading.Channels;
 using SkillSync.Daemon.Core.Models;
+using SkillSync.Daemon.Core.Providers;
 using SkillSync.Daemon.Core.Parsing;
 using SkillSync.Daemon.Core.Transpilers;
 using SkillSync.Daemon.Watchers;
@@ -24,18 +25,9 @@ public sealed partial class SyncEngine : IAsyncDisposable
     private readonly ConcurrentDictionary<string, string> _expectedWithdrawals = new(SkillPaths.Comparer);
     private readonly ConcurrentQueue<SyncActivityNotification> _recentActivity = new();
 
-    private readonly Dictionary<ProviderType, ISkillTranspiler> _transpilers = new()
-    {
-        [ProviderType.Canonical] = new CanonicalTranspiler(),
-        [ProviderType.Claude] = new ClaudeTranspiler(),
-        [ProviderType.Gemini] = new GeminiTranspiler(),
-        [ProviderType.Codex] = new CodexTranspiler(),
-        [ProviderType.Cursor] = new CursorMdcTranspiler(),
-        [ProviderType.Copilot] = new AgentSkillTranspiler(ProviderType.Copilot),
-        [ProviderType.Windsurf] = new AgentSkillTranspiler(ProviderType.Windsurf),
-        [ProviderType.Cline] = new PlainRuleTranspiler(ProviderType.Cline),
-        [ProviderType.RooCode] = new PlainRuleTranspiler(ProviderType.RooCode)
-    };
+    private readonly Dictionary<ProviderType, ISkillTranspiler> _transpilers = ProviderRegistry.SkillTargets
+        .ToDictionary(provider => provider.Type!.Value, provider => provider.Transpiler!)
+        .Append(new(ProviderType.Canonical, new CanonicalTranspiler())).ToDictionary();
 
     public SyncEngine(ProviderDiscoveryService discovery)
     {
@@ -52,6 +44,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
             {
                 _ledger = _storage.ReadLedger();
                 MigrateLedger();
+                RetireRemovedProviderCopies();
             }
             catch (Exception exception) when (exception is System.Text.Json.JsonException or InvalidDataException)
             {

@@ -232,12 +232,10 @@ public sealed class SelfUpdateAndLearningTests : IDisposable
             Assert.Contains("Unknown tool", refused);
         }
 
-        // The bootstrap pre-approves exactly this surface, stays short, and is agent-requested in Cursor.
+        // The bootstrap pre-approves exactly this surface and stays short.
         var bootstrap = BootstrapManager.CreateBootstrapSkillModel();
         Assert.Equal(Surface.Select(name => "mcp__skillhub__" + name).OrderBy(name => name), bootstrap.Targets.Claude.AllowedTools.OrderBy(name => name));
         Assert.True(bootstrap.InstructionsMarkdown.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length < 500);
-        Assert.False(bootstrap.Targets.Cursor.AlwaysApply);
-        Assert.Empty(bootstrap.Targets.Cursor.Globs);
         Assert.DoesNotContain("propose_skill_improvement", bootstrap.InstructionsMarkdown);
         foreach (var tool in Surface.Where(tool => bootstrap.InstructionsMarkdown.Contains('`' + tool + '`')))
             Assert.Contains(tool, names);

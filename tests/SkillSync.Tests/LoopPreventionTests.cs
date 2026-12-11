@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using SkillSync.Daemon.Core.Engine;
 using SkillSync.Daemon.Core.Models;
+using SkillSync.Daemon.Core.Providers;
 using SkillSync.Daemon.Core.Parsing;
 using SkillSync.Daemon.Mcp;
 using SkillSync.Daemon.Watchers;
@@ -36,31 +37,33 @@ public sealed class LoopPreventionTests : IDisposable
     }
 
     [Fact]
-    public async Task SyncEngine_DetectsCodexViaDotCodex_AndDualSyncsToBothCodexAndAgentsDirs()
+    public async Task SyncEngine_AdoptsAgentsSkills_AndWritesCodexOnlyToAgentsDir()
     {
-        // Seed a pre-existing skill inside ~/.codex/skills/capture-reusable-lessons/SKILL.md
-        var codexSkillDir = Path.Combine(_tempRoot, ".codex", "skills", "capture-reusable-lessons");
+        // Codex reads ~/.agents/skills; writing ~/.codex/skills as well made it list every skill twice (SkillHub 2.0).
+        Directory.CreateDirectory(Path.Combine(_tempRoot, ".codex"));
+        var codexSkillDir = Path.Combine(_tempRoot, ".agents", "skills", "capture-reusable-lessons");
         Directory.CreateDirectory(codexSkillDir);
         await File.WriteAllTextAsync(
             Path.Combine(codexSkillDir, "SKILL.md"),
             "---\nname: capture-reusable-lessons\ndescription: Recognize valuable reusable lessons in the current chat.\n---\n\n# Capture Reusable Lessons\n");
 
         var discovery = new ProviderDiscoveryService(_tempRoot);
-        Assert.True(discovery.DetectOpenAiCodexOrChatGpt());
+        Assert.True(discovery.IsInstalled(ProviderRegistry.Get(ProviderType.Codex)));
 
         await using var engine = new SyncEngine(discovery);
         await engine.SynchronizeAllAsync();
 
-        // 1. Pre-existing ~/.codex/skills skill must be imported into Canonical store (~/.skillhub/skills)
+        // 1. Pre-existing ~/.agents/skills skill must be imported into Canonical store (~/.skillhub/skills)
         var imported = engine.GetSkill("capture-reusable-lessons");
         Assert.NotNull(imported);
         Assert.Equal("Capture Reusable Lessons", imported!.GetEffectiveTitle());
 
-        // 2. And synced out to Claude, Gemini, Cursor, AND both ~/.codex/skills & ~/.agents/skills
+        // 2. And synced out to Claude, Gemini and ~/.agents/skills, never to ~/.codex/skills or ~/.cursor/rules
         Assert.True(File.Exists(Path.Combine(_tempRoot, ".claude", "skills", "capture-reusable-lessons", "SKILL.md")));
         Assert.True(File.Exists(Path.Combine(_tempRoot, ".gemini", "skills", "capture-reusable-lessons", "SKILL.md")));
         Assert.True(File.Exists(Path.Combine(_tempRoot, ".agents", "skills", "capture-reusable-lessons", "SKILL.md")));
-        Assert.True(File.Exists(Path.Combine(_tempRoot, ".cursor", "rules", "capture-reusable-lessons.mdc")));
+        Assert.False(Directory.Exists(Path.Combine(_tempRoot, ".codex", "skills", "capture-reusable-lessons")));
+        Assert.False(File.Exists(Path.Combine(_tempRoot, ".cursor", "rules", "capture-reusable-lessons.mdc")));
     }
 
     [Fact]
@@ -143,16 +146,14 @@ public sealed class LoopPreventionTests : IDisposable
         var claudePath = discovery.GetSkillPrimaryFilePath(ProviderType.Claude, "docker-healthcheck");
         var geminiPath = discovery.GetSkillPrimaryFilePath(ProviderType.Gemini, "docker-healthcheck");
         var codexPath = discovery.GetSkillPrimaryFilePath(ProviderType.Codex, "docker-healthcheck");
-        var cursorPath = discovery.GetSkillPrimaryFilePath(ProviderType.Cursor, "docker-healthcheck");
 
         Assert.True(File.Exists(claudePath));
         Assert.True(File.Exists(geminiPath));
         Assert.True(File.Exists(codexPath));
-        Assert.True(File.Exists(cursorPath));
         Assert.True(File.Exists(Path.Combine(discovery.GetSkillDirectoryPath(ProviderType.Claude, "docker-healthcheck")!, "scripts", "check.sh")));
 
         // Verify Layer-1 Loop Guard matches the written file hashes for every provider
-        foreach (var provider in new[] { ProviderType.Canonical, ProviderType.Claude, ProviderType.Gemini, ProviderType.Codex, ProviderType.Cursor })
+        foreach (var provider in new[] { ProviderType.Canonical, ProviderType.Claude, ProviderType.Gemini, ProviderType.Codex })
         {
             var path = discovery.GetSkillPrimaryFilePath(provider, "docker-healthcheck");
             var diskContent = await File.ReadAllTextAsync(path);
@@ -271,11 +272,10 @@ public sealed class LoopPreventionTests : IDisposable
         Assert.Equal("Modern React and Next.js performance patterns.", result.Skills[0].Description);
         Assert.Equal("Use when optimizing React components or server actions.", result.Skills[0].WhenToUse);
 
-        // Verify it was synced to Claude, Gemini, Codex, and Cursor
+        // Verify it was synced to Claude, Gemini and Codex
         Assert.True(File.Exists(discovery.GetSkillPrimaryFilePath(ProviderType.Claude, "vercel-react-best-practices")));
         Assert.True(File.Exists(discovery.GetSkillPrimaryFilePath(ProviderType.Gemini, "vercel-react-best-practices")));
         Assert.True(File.Exists(discovery.GetSkillPrimaryFilePath(ProviderType.Codex, "vercel-react-best-practices")));
-        Assert.True(File.Exists(discovery.GetSkillPrimaryFilePath(ProviderType.Cursor, "vercel-react-best-practices")));
     }
 
     [Fact]
@@ -347,14 +347,14 @@ public sealed class LoopPreventionTests : IDisposable
             "name": "set_skill_delivery",
             "arguments": {
               "names": ["artifact-template-kpi-tracker"],
-              "providers": { "cursor": false }
+              "providers": { "codex": false }
             }
           }
         }
         """);
         var toggleNode = JsonNode.Parse(toggleResp!)!;
         Assert.False(toggleNode["result"]!["isError"]!.GetValue<bool>());
-        Assert.False(engine.GetSkill("artifact-template-kpi-tracker")!.Targets.Cursor.Enabled);
+        Assert.False(engine.GetSkill("artifact-template-kpi-tracker")!.Targets.Codex.Enabled);
 
         var statusResp = await rpc.ProcessMessageAsync("""
         {

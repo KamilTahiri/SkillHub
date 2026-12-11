@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using SkillSync.Daemon.Core.Models;
+using SkillSync.Daemon.Core.Providers;
 using SkillSync.Daemon.Core.Parsing;
 using SkillSync.Daemon.Watchers;
 
@@ -144,16 +145,11 @@ public sealed partial class SkillImporterService
             }
             model.CatalogId = null;
             model.Name = request.Name ?? model.Name;
-            var enabled = (request.Providers ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var available = new[] { ProviderType.Codex, ProviderType.Gemini, ProviderType.Claude, ProviderType.Cursor,
-                ProviderType.Copilot, ProviderType.Windsurf, ProviderType.Cline, ProviderType.RooCode };
-            if (enabled.Any(provider => !available.Any(value => value.ToString().Equals(provider, StringComparison.OrdinalIgnoreCase))))
+            // Retired tool names (cursor, copilot, ...) are dropped; naming only retired tools is refused rather than a silent no-op.
+            var enabled = ProviderRegistry.ResolveRequested(request.Providers ?? []).Known.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var provider in ProviderRegistry.SkillTargets)
             {
-                throw new ArgumentException("The import contains an unknown provider.");
-            }
-            foreach (var provider in available)
-            {
-                model.SetEnabledFor(provider, enabled.Contains(provider.ToString()));
+                model.SetEnabledFor(provider.Type!.Value, enabled.Contains(provider.Key));
             }
             if (request.Scope is not null) model.Scope = CanonicalSkillModel.NormalizeScope(request.Scope);
             if (request.Tags is { Count: > 0 } tags)

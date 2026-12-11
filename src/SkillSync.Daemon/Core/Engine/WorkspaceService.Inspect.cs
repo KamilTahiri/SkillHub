@@ -1,4 +1,5 @@
 using SkillSync.Daemon.Core.Models;
+using SkillSync.Daemon.Core.Providers;
 using SkillSync.Daemon.Watchers;
 
 namespace SkillSync.Daemon.Core.Engine;
@@ -45,12 +46,10 @@ public sealed partial class WorkspaceService
 
     private static readonly string[] ProjectExtensions = [".sln", ".csproj", ".rbxlx", ".rbxl", ".blend", ".uproject"];
 
-    private static readonly (string Tool, string Folder, string? Extension)[] SkillFolders =
-    [
-        ("claude", ".claude/skills", null), ("codex", ".agents/skills", null), ("gemini", ".gemini/skills", null),
-        ("copilot", ".github/skills", null), ("windsurf", ".windsurf/skills", null), ("cursor", ".cursor/rules", ".mdc"),
-        ("cline", ".clinerules", ".md"), ("roocode", ".roo/rules", ".md")
-    ];
+    /// <summary>Project skill folders of every tool in the registry, including Cursor's and Copilot's own, to spot foreign skills.</summary>
+    private static readonly (string Tool, string Folder, string? Extension)[] SkillFolders = ProviderRegistry.All
+        .Where(provider => provider.ProjectFolder is not null)
+        .Select(provider => (provider.Key, provider.ProjectFolder!, (string?)null)).ToArray();
 
     /// <summary>
     /// Registers <paramref name="path"/> as a project (or returns the existing one), optionally creating the folder and

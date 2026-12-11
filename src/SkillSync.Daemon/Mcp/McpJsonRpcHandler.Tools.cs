@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using SkillSync.Daemon.Core.Engine;
 using SkillSync.Daemon.Core.Models;
+using SkillSync.Daemon.Core.Providers;
 using SkillSync.Daemon.Core.Parsing;
 using SkillSync.Daemon.Watchers;
 
@@ -40,8 +41,7 @@ public sealed partial class McpJsonRpcHandler
                 {
                     claude = s.Targets.Claude.Enabled,
                     gemini = s.Targets.Gemini.Enabled,
-                    codex = s.Targets.Codex.Enabled,
-                    cursor = s.Targets.Cursor.Enabled
+                    codex = s.Targets.Codex.Enabled
                 },
                 destinations = s.Destinations
             })
@@ -141,8 +141,6 @@ public sealed partial class McpJsonRpcHandler
                 if (args["instructions_markdown"] is { } body) updated.InstructionsMarkdown = body.GetValue<string>().Trim();
                 if (args["tags"] is { } tags) updated.Tags = ReadTags(tags);
                 if (args["allowed_tools"] is { } tools) updated.Targets.Claude.AllowedTools = ReadStringList(tools);
-                if (args["cursor_globs"] is { } globs) updated.Targets.Cursor.Globs = ReadStringList(globs);
-                if (args["cursor_always_apply"] is { } always) updated.Targets.Cursor.AlwaysApply = always.GetValue<bool>();
                 foreach (var (path, content) in files)
                 {
                     if (content is null) updated.SupportingFiles.Remove(path);
@@ -175,8 +173,6 @@ public sealed partial class McpJsonRpcHandler
             Tags = ReadTags(args["tags"])
         };
         if (ReadStringList(args["allowed_tools"]) is { Count: > 0 } allowed) model.Targets.Claude.AllowedTools = allowed;
-        if (ReadStringList(args["cursor_globs"]) is { Count: > 0 } cursorGlobs) model.Targets.Cursor.Globs = cursorGlobs;
-        if (args["cursor_always_apply"] is { } alwaysApply) model.Targets.Cursor.AlwaysApply = alwaysApply.GetValue<bool>();
         foreach (var (path, content) in files)
         {
             if (content is not null && !model.SupportingFiles.TryAdd(path, content))
@@ -205,11 +201,7 @@ public sealed partial class McpJsonRpcHandler
         if (args["providers"] is JsonObject requested)
         {
             foreach (var (key, value) in requested)
-            {
-                if (!Enum.TryParse<ProviderType>(key, ignoreCase: true, out var provider) || provider == ProviderType.Canonical)
-                    throw new ArgumentException($"Unknown AI tool '{key}'.");
-                providers.Add((provider, value!.GetValue<bool>()));
-            }
+                providers.Add((ProviderRegistry.TargetType(key) ?? throw new ArgumentException($"Unknown AI tool '{key}'."), value!.GetValue<bool>()));
         }
         if (scope is null && providers.Count == 0) throw new ArgumentException("Give scope and/or providers.");
         var names = ResolveSkillSelection(args, required: true);
@@ -245,7 +237,7 @@ public sealed partial class McpJsonRpcHandler
                     enabled = new
                     {
                         claude = saved.Targets.Claude.Enabled, gemini = saved.Targets.Gemini.Enabled,
-                        codex = saved.Targets.Codex.Enabled, cursor = saved.Targets.Cursor.Enabled
+                        codex = saved.Targets.Codex.Enabled
                     }
                 });
             }
@@ -462,8 +454,7 @@ public sealed partial class McpJsonRpcHandler
 
     /// <summary>Tier-1 AI tools found on this PC: what an import syncs to unless the caller says otherwise.</summary>
     private IReadOnlyList<string> DetectedDefaultProviders() =>
-        _discovery.DiscoverProviders().Where(info => info.IsInstalled && info.Provider is ProviderType.Claude or ProviderType.Gemini or ProviderType.Codex)
-            .Select(info => info.Provider.ToString().ToLowerInvariant()).ToArray();
+        ProviderRegistry.SkillTargets.Where(_discovery.IsInstalled).Select(provider => provider.Key).ToArray();
 
     /// <summary>search_community_skills and browse_community_repo in one tool: a repo lists (or searches) that repository.</summary>
     private Task<string> ExecuteFindCommunitySkillsAsync(JsonObject args, CancellationToken ct) =>

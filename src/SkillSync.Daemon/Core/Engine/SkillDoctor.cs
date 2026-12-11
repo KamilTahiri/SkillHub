@@ -146,10 +146,6 @@ public static class SkillDoctor
                     "The instructions contain strict guardrails (never, must, only if), but the description summarizes the rules without telling the AI to read the full skill first. " +
                     "Agents may act on the summary and skip the guardrails. Make the description a trigger + pointer, e.g. “Use whenever … Read the full SKILL.md before …”."));
         }
-        if (skill.Targets.Cursor.Enabled && skill.Targets.Cursor.Globs.Count == 0 && !skill.Targets.Cursor.AlwaysApply)
-            findings.Add(new("cursor-globs", "warning", "Cursor is enabled but the rule has no globs and is not always applied, so Cursor never attaches it automatically."));
-        if (skill.Targets.Cursor.Enabled && skill.SupportingFiles.Count > 0)
-            findings.Add(new("cursor-bundle", "info", $"Cursor receives the main file only; the {skill.SupportingFiles.Count} bundled files stay with the other providers."));
 
         var lines = (skill.InstructionsMarkdown ?? string.Empty).Split('\n').Length;
         if (lines > BodyLineGuide)

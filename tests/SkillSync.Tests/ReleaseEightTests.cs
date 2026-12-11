@@ -97,7 +97,7 @@ public sealed class ReleaseEightTests : IDisposable
         foreach (var child in new[] { obby, tycoon })
         {
             Assert.True(File.Exists(Path.Combine(child, ".claude", "skills", "roblox-ui", "SKILL.md")));
-            Assert.True(File.Exists(Path.Combine(child, ".cursor", "rules", "roblox-ui.mdc")));
+            Assert.True(File.Exists(Path.Combine(child, ".agents", "skills", "roblox-ui", "SKILL.md")));
             var exclude = File.ReadAllText(Path.Combine(child, ".git", "info", "exclude"));
             Assert.Contains("/.claude/skills/roblox-ui/", exclude);
             Assert.DoesNotContain(Path.GetFileName(child) + "/.claude", exclude);

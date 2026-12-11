@@ -45,32 +45,26 @@ public sealed class WaveTwoTests : IDisposable
         Assert.Equal("demo-app", created.Name);
         await Assert.ThrowsAsync<ArgumentException>(() => workspaces.RegisterAsync(project, "again"));
 
-        var status = await workspaces.UpdateAsync(created.Id, ["api-review", "release-notes"], ["claude", "codex", "gemini", "cursor", "copilot", "windsurf", "cline", "roocode"], null);
+        var status = await workspaces.UpdateAsync(created.Id, ["api-review", "release-notes"], ["claude", "codex", "gemini", "cursor"], null);
         Assert.Empty(status.Issues);
         Assert.Contains("Review the API.", File.ReadAllText(Path.Combine(project, ".claude", "skills", "api-review", "SKILL.md")));
         Assert.True(File.Exists(Path.Combine(project, ".claude", "skills", "api-review", "scripts", "check.py")));
         Assert.True(File.Exists(Path.Combine(project, ".agents", "skills", "release-notes", "SKILL.md")));
         Assert.True(File.Exists(Path.Combine(project, ".gemini", "skills", "api-review", "SKILL.md")));
-        Assert.True(File.Exists(Path.Combine(project, ".cursor", "rules", "api-review.mdc")));
-        // Experimental targets use each tool's documented project folder.
-        Assert.StartsWith("---\nname: release-notes", File.ReadAllText(Path.Combine(project, ".github", "skills", "release-notes", "SKILL.md")));
-        Assert.True(File.Exists(Path.Combine(project, ".github", "skills", "api-review", "scripts", "check.py")));
-        Assert.True(File.Exists(Path.Combine(project, ".windsurf", "skills", "api-review", "SKILL.md")));
-        Assert.Contains("Write release notes.", File.ReadAllText(Path.Combine(project, ".clinerules", "release-notes.md")));
-        Assert.Contains("Review the API.", File.ReadAllText(Path.Combine(project, ".roo", "rules", "api-review.md")));
+        // Cursor reads .claude/skills and .agents/skills, so a retired "cursor" target writes nothing of its own.
+        Assert.False(Directory.Exists(Path.Combine(project, ".cursor")));
+        Assert.Equal(["claude", "codex", "gemini"], workspaces.Read(created.Id)!.Targets);
         Assert.True(File.Exists(Path.Combine(workspaces.Root, created.Id + ".json")));
         // The global provider folders are untouched by a project workspace.
         Assert.False(Directory.Exists(Path.Combine(_root, ".claude", "skills", "api-review")));
 
         // An edit made inside the project is kept; removing the other skill deletes only its unedited files.
-        var edited = Path.Combine(project, ".cursor", "rules", "api-review.mdc");
+        var edited = Path.Combine(project, ".gemini", "skills", "api-review", "SKILL.md");
         File.WriteAllText(edited, "my local edit");
-        status = await workspaces.UpdateAsync(created.Id, ["api-review"], ["claude", "cursor"], null);
+        status = await workspaces.UpdateAsync(created.Id, ["api-review"], ["claude", "gemini"], null);
         Assert.Equal("my local edit", File.ReadAllText(edited));
-        Assert.Contains(status.Issues, issue => issue.Path == ".cursor/rules/api-review.mdc");
+        Assert.Contains(status.Issues, issue => issue.Path == ".gemini/skills/api-review/SKILL.md");
         Assert.False(Directory.Exists(Path.Combine(project, ".agents", "skills", "release-notes")));
-        Assert.False(File.Exists(Path.Combine(project, ".github", "skills", "release-notes", "SKILL.md")));
-        Assert.False(File.Exists(Path.Combine(project, ".clinerules", "release-notes.md")));
         Assert.True(Directory.Exists(Path.Combine(project, ".claude")));
 
         // Library edits flow into the project.
@@ -82,7 +76,7 @@ public sealed class WaveTwoTests : IDisposable
 
         var kept = await workspaces.RemoveAsync(created.Id, removeFiles: true);
         Assert.False(File.Exists(Path.Combine(project, ".claude", "skills", "api-review", "SKILL.md")));
-        Assert.Contains(kept, issue => issue.Path == ".cursor/rules/api-review.mdc");
+        Assert.Contains(kept, issue => issue.Path == ".gemini/skills/api-review/SKILL.md");
         Assert.Equal("my local edit", File.ReadAllText(edited));
         Assert.Empty(workspaces.List());
     }

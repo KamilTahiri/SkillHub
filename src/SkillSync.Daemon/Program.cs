@@ -353,7 +353,13 @@ public static class Program
         var access = new LocalHttpAccess(Environment.GetEnvironmentVariable("SKILLHUB_HTTP_MCP_TOKEN"));
         var app = builder.Build();
         // Created up front so project workspaces follow library edits from the first change.
-        _ = app.Services.GetRequiredService<WorkspaceService>();
+        var workspaces = app.Services.GetRequiredService<WorkspaceService>();
+        // Projects written by SkillHub 1.x may still own Cursor/Copilot/Windsurf/Cline/Roo copies: withdraw them once.
+        _ = Task.Run(async () =>
+        {
+            try { await workspaces.RetireRemovedTargetsAsync().ConfigureAwait(false); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or KeyNotFoundException) { }
+        });
 
         app.Use(access.InvokeAsync);
         app.UseDefaultFiles();
