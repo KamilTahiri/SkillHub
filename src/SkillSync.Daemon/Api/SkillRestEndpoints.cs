@@ -19,13 +19,42 @@ public static class SkillRestEndpoints
         WriteIndented = false
     };
 
+    private static IResult ReadOnly() =>
+        Results.Json(new { error = ReadOnlyModeException.Text, code = "read_only" }, statusCode: StatusCodes.Status409Conflict);
+
+    /// <summary>
+    /// Requests that stay allowed while SkillHub only inspects: every read, and the few writes that touch only SkillHub's
+    /// own settings and caches (preferences, review downloads, community sources, the GitHub sign-in) or nothing at all.
+    /// </summary>
+    private static readonly System.Text.RegularExpressions.Regex InspectOnlyWrites = new(
+        "^/(doctor|trigger-test|preview|resync|window/show|updates/skillhub/apply|preferences(/[a-z-]+)?|skillpacks/(export|preview)|" +
+        "skills/[^/]+/destination-review|diagnostics/folders/open|imports/prepare|community/sources(/remove)?|github-auth|sync-mode/enable)$",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    internal static bool InspectOnlyAllows(HttpRequest request)
+    {
+        if (HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method)) return true;
+        var path = request.Path.Value ?? string.Empty;
+        const string prefix = "/api/v1";
+        if (path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) path = path[prefix.Length..];
+        return InspectOnlyWrites.IsMatch(path.TrimEnd('/'));
+    }
+
     public static void MapSkillRestApi(this WebApplication app)
     {
         var api = app.MapGroup("/api/v1").AddEndpointFilter(async (context, next) =>
         {
+            if (context.HttpContext.RequestServices.GetRequiredService<SyncEngine>().IsInspectOnly && !InspectOnlyAllows(context.HttpContext.Request))
+            {
+                return ReadOnly();
+            }
             try
             {
                 return await next(context).ConfigureAwait(false);
+            }
+            catch (ReadOnlyModeException)
+            {
+                return ReadOnly();
             }
             catch (CommunitySourceException exception)
             {
@@ -43,6 +72,16 @@ public static class SkillRestEndpoints
             {
                 return Results.BadRequest(new { error = exception.Message });
             }
+        });
+
+        // Inspect-only first launch: what SkillHub found, and the switch that lets it write.
+        api.MapGet("/sync-mode", (SyncEngine engine) =>
+            Results.Json(new { mode = engine.SyncMode, inspection = engine.Inspection }, WebJsonOptions));
+        api.MapPost("/sync-mode/enable", async (SyncEngine engine, MultiRootFileWatcher watcher, CancellationToken ct) =>
+        {
+            var report = await engine.EnableSyncAsync(ct).ConfigureAwait(false);
+            watcher.RefreshProviderWatchers();
+            return Results.Json(new { mode = engine.SyncMode, report }, WebJsonOptions);
         });
 
         // 0. Native Desktop Window Focus & Theme Endpoints
@@ -251,6 +290,7 @@ public static class SkillRestEndpoints
             {
                 status = "online",
                 product = "SkillHub",
+                sync_mode = engine.SyncMode,
                 version = ProductVersion.Current,
                 listen_port = listenPort,
                 canonical_root = discovery.CanonicalSkillsRoot,

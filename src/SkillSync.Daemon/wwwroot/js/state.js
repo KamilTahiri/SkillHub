@@ -61,6 +61,9 @@ export function deployment(skill, installed) {
   const synced = [];
   const issues = [];
   if (skill.is_catalog_only) return { key: 'catalog', label: 'Catalog · not synced', synced, issues };
+  // Inspect-only first launch: the skill was found in a tool folder and is shown, not managed.
+  const found = (skill.destinations ?? []).filter(target => target.state === 'found').map(target => target.provider);
+  if (found.length) return { key: 'inspect', label: 'Found in ' + [...new Set(found)].map(id => PROVIDER_LABELS[id] ?? id).join(', ') + ' · read-only', synced, issues };
   const enabled = installed.filter(id => isTargetEnabled(skill, id));
   const targets = (skill.destinations ?? []).filter(target => enabled.includes(target.provider));
   for (const id of enabled) {

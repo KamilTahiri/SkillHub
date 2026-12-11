@@ -42,7 +42,12 @@ public static class AtomicFileWriter
             || path.Contains("/.git/", StringComparison.OrdinalIgnoreCase);
     }
 
-    public static async Task WriteTextAtomicallyAsync(string targetPath, string content, CancellationToken ct = default)
+    /// <summary>
+    /// Writes through a temp file and a rename, so readers see the old or the new file and never a partial one. With
+    /// <paramref name="durable"/> the bytes are flushed to the disk before the rename; generated copies that SkillHub can
+    /// always write again (project folders) skip that flush, which costs tens of milliseconds per file on Windows.
+    /// </summary>
+    public static async Task WriteTextAtomicallyAsync(string targetPath, string content, CancellationToken ct = default, bool durable = true)
     {
         var directory = Path.GetDirectoryName(targetPath)
             ?? throw new ArgumentException($"Invalid target path: {targetPath}", nameof(targetPath));
@@ -67,7 +72,7 @@ public static class AtomicFileWriter
             {
                 await fs.WriteAsync(bytes, ct).ConfigureAwait(false);
                 await fs.FlushAsync(ct).ConfigureAwait(false);
-                fs.Flush(flushToDisk: true);
+                if (durable) fs.Flush(flushToDisk: true);
             }
 
             // The content is complete in the temp file before this point, so readers only ever see the old or the new file.

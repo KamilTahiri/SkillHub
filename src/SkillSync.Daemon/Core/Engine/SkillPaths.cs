@@ -89,7 +89,23 @@ public static class SkillPaths
         }
     }
 
-    public static string Resolve(string root, string relative)
+    public static string Resolve(string root, string relative) => Resolve(root, relative, null);
+
+    /// <summary>
+    /// Like <see cref="Resolve(string, string)"/>; folders listed in <paramref name="verified"/> were already found free of
+    /// reparse points during the same pass and are not asked about again (a project sync resolves thousands of paths
+    /// under the same few folders).
+    /// </summary>
+    public static string Resolve(string root, string relative, ISet<string>? verified)
+    {
+        var candidate = Within(root, relative);
+        AssertNoReparsePoints(candidate, verified);
+        return candidate;
+    }
+
+    /// <summary>The full path of <paramref name="relative"/> strictly inside <paramref name="root"/>, by path arithmetic
+    /// alone: for comparing paths. Anything that reads, writes or deletes the file uses <see cref="Resolve(string, string)"/>.</summary>
+    public static string Within(string root, string relative)
     {
         var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         var candidate = Path.GetFullPath(Path.Combine(fullRoot, NormalizeRelative(relative)));
@@ -99,25 +115,36 @@ public static class SkillPaths
         {
             throw new ArgumentException("The path must be strictly inside the configured directory.");
         }
-
-        AssertNoReparsePoints(candidate);
         return candidate;
     }
 
-    public static void AssertNoReparsePoints(string path)
+    public static void AssertNoReparsePoints(string path) => AssertNoReparsePoints(path, null);
+
+    /// <summary>Throws when the path or any folder above it is a reparse point. Existing folders that pass are added to
+    /// <paramref name="verified"/> (when given) and skipped on later calls with the same set.</summary>
+    public static void AssertNoReparsePoints(string path, ISet<string>? verified)
     {
         var ancestors = new Stack<string>();
         for (var current = Path.GetFullPath(path); current is not null; current = Path.GetDirectoryName(current))
         {
+            if (verified is not null && verified.Contains(current)) break;
             ancestors.Push(current);
         }
+        var leaf = Path.GetFullPath(path);
         foreach (var current in ancestors)
         {
             try
             {
-                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                var attributes = File.GetAttributes(current);
+                if ((attributes & FileAttributes.ReparsePoint) != 0)
                 {
                     throw new IOException($"SkillHub cannot access reparse point '{current}'.");
+                }
+                // Only folders are remembered: a file can be replaced by a link at any time, a folder chain is re-checked
+                // by the next pass.
+                if (verified is not null && (attributes & FileAttributes.Directory) != 0 && !string.Equals(current, leaf, StringComparison.OrdinalIgnoreCase))
+                {
+                    verified.Add(current);
                 }
             }
             catch (FileNotFoundException)

@@ -49,7 +49,17 @@ const item = name => ({ slug: name.toLowerCase(), title: name, description: name
 async function fixtureServer() {
   let releaseSlow;
   const slowPreview = new Promise(resolve => { releaseSlow = resolve; });
-  const fixture = { appearance: {}, appearanceRequests: [], manyProviders: false, scopeRequests: [], triggerPrompts: [], updateApplied: false, onboarded: true, workspaces: [], workspaceUpdate: null, packUpload: null, packApply: null, releaseSlow, slowFinished: false, theme: 'dark', tray: true, startup: true, reviewed: null, applied: null, preparing: new Map(), prefetched: new Map(), skillsShPages: [], events: null, reads: 0 };
+  const inspection = { mode: 'inspect', skill_count: 3,
+    budget: { tokens: 2600, characters: 10400, global_skills: 3, project_only_skills: 0, off_skills: 0, safe_tokens: 2000, limit_tokens: 4000,
+      state: 'warning', message: 'About 2.6k tokens of skill descriptions load into every chat.', packs: [] },
+    tools: [{ provider: 'claude', display_name: 'Claude', installed: true, skills_found: 2, copies_to_write: 1 },
+      { provider: 'codex', display_name: 'ChatGPT / Codex', installed: true, skills_found: 1, copies_to_write: 2 },
+      { provider: 'gemini', display_name: 'Gemini & Antigravity', installed: false, skills_found: 0, copies_to_write: 0 }],
+    findings: [{ kind: 'differs', skill: 'pdf-forms', message: '2 tools have a skill named pdf-forms with different text.', paths: ['/a', '/b'] },
+      { kind: 'codex-twice', skill: 'react-testing', message: 'Codex lists this skill twice.', paths: ['/c', '/d'] }],
+    enable_sync: { skills_to_adopt: 3, copies_to_write: 3, reviews_needed: 1, bootstrap_tools: ['Claude', 'ChatGPT / Codex'], library_path: '/lib',
+      steps: ['Copy 3 skills into your SkillHub library at /lib.', 'Write 3 missing copies so each installed tool has the same skills.'] } };
+  const fixture = { mode: 'active', enabled: false, appearance: {}, appearanceRequests: [], manyProviders: false, scopeRequests: [], triggerPrompts: [], updateApplied: false, onboarded: true, workspaces: [], workspaceUpdate: null, packUpload: null, packApply: null, releaseSlow, slowFinished: false, theme: 'dark', tray: true, startup: true, reviewed: null, applied: null, preparing: new Map(), prefetched: new Map(), skillsShPages: [], events: null, reads: 0 };
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     const send = (value, status = 200) => {
@@ -67,6 +77,11 @@ async function fixtureServer() {
       let body = '';
       for await (const chunk of req) body += chunk;
       const data = body ? JSON.parse(body) : {};
+      if (route === '/sync-mode') return send({ mode: fixture.mode, inspection: fixture.mode === 'inspect' ? inspection : null });
+      if (route === '/sync-mode/enable' && req.method === 'POST') { fixture.mode = 'active'; fixture.enabled = true; return send({ mode: 'active', report: null }); }
+      // The daemon refuses changes while SkillHub only inspects (preferences and reads stay allowed).
+      if (fixture.mode === 'inspect' && req.method !== 'GET' && !route.startsWith('/preferences'))
+        return send({ error: 'SkillHub is in Inspect-only mode.', code: 'read_only' }, 409);
       if (route === '/skills') {
         fixture.reads++;
         return send([sample, healthy, needsAttention, template, system, ...(fixture.manyProviders ? [everywhere] : [])]);
@@ -1072,6 +1087,33 @@ test('workbench at desktop and docked sizes, with keyboard, themes, Markdown and
         await evaluate('document.activeElement.blur()');
       }
       assert.match(await evaluate('document.querySelector("#provider-overview").title'), /3 AI Providers Connected: .*Claude/);
+
+      // Inspect-only first launch: the sheet shows the budget, findings and the sync preview; nothing is written until Enable sync.
+      fixture.manyProviders = false;
+      fixture.mode = 'inspect';
+      await size(1280, 820, 1);
+      await evaluate('location.reload()');
+      await wait('document.querySelector("dialog.inspect-sheet[open] .inspect-steps")', 'the inspect sheet did not open');
+      const sheet = await evaluate('document.querySelector("dialog.inspect-sheet").textContent');
+      assert.match(sheet, /Inspect-only: nothing has been written/);
+      assert.match(sheet, /2\.6k tokens/);
+      assert.match(sheet, /Listed twice in Codex/);
+      assert.match(sheet, /Write 3 missing copies/);
+      assert.equal(await evaluate('document.querySelector("dialog.inspect-sheet .budget-fill").style.width'), '65%');
+      await verifyContrast(evaluate);
+      await textButton('Keep exploring read-only');
+      await wait('!document.querySelector("dialog.inspect-sheet")');
+      assert.equal(await evaluate('document.documentElement.dataset.mode'), 'inspect');
+      assert.equal(await evaluate('document.querySelector("#mode-badge").hidden || document.querySelector("#inspect-banner").hidden'), false);
+      assert.ok(await evaluate('document.querySelector("#library-results .result-button") !== null'), 'the library stays browsable read-only');
+      assert.ok(await evaluate('document.documentElement.scrollWidth <= innerWidth'));
+      // A change is refused by the daemon and the app offers to enable sync instead of a bare error.
+      await evaluate('import("/js/api.js").then(module => module.api.createTag("blocked")).catch(() => {})');
+      await wait('document.querySelector("dialog.inspect-prompt[open]")', 'the enable-sync prompt did not open');
+      await evaluate('[...document.querySelectorAll("dialog.inspect-prompt button")].find(b => b.textContent.includes("Enable sync")).click()');
+      await until(() => fixture.enabled, 'Enable sync was not requested');
+      await wait('document.documentElement.dataset.mode === "active" && document.querySelector("#inspect-banner").hidden && document.querySelector("#mode-badge").hidden');
+      await assertNoSerializedElements();
     } finally {
       fixture.releaseSlow();
       page?.socket.close();

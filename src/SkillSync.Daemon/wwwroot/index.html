@@ -28,11 +28,13 @@
       <button id="provider-overview" class="provider-overview" type="button" aria-haspopup="dialog" aria-label="Checking providers" disabled>
         <span class="provider-overview-dot" aria-hidden="true"></span><span class="provider-overview-icons" aria-hidden="true"></span><span class="provider-overview-count" aria-hidden="true">–</span>
       </button>
+      <button id="mode-badge" class="mode-badge" type="button" hidden aria-haspopup="dialog" title="SkillHub has not written anything yet. Review what sync will do.">Inspect-only</button>
       <button id="quick-theme" class="icon-button" type="button" aria-label="Switch theme" disabled></button>
       <span id="connection-status" class="sr-only" role="status"></span>
     </div>
   </header>
   <div id="update-banner" class="update-strip" role="region" aria-label="SkillHub update" hidden></div>
+  <div id="inspect-banner" class="update-strip inspect-strip" role="region" aria-label="Inspect-only mode" hidden></div>
   <main id="workspace" tabindex="-1">
     <section id="library-screen" class="screen" aria-label="Library"></section>
     <section id="reader-screen" class="screen" aria-label="Skill" hidden></section>

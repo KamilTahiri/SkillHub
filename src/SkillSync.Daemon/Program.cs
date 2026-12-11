@@ -298,6 +298,15 @@ public static class Program
             ReportStartupFailure("SkillHub’s web assets are missing. Restore the complete application bundle.", isBackground);
             return 1;
         }
+
+        // First launch on a PC without a SkillHub library: start Inspect-only, so nothing is written to any AI tool
+        // folder until the user chooses Enable sync. A PC that already has a library keeps syncing.
+        try { SyncModeFile.DecideOnFirstLaunch(new ProviderDiscoveryService(customHome)); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            ReportStartupFailure("SkillHub could not record its sync mode: " + error.Message, isBackground);
+            return 1;
+        }
         // Shortcuts from older builds may still name a removed icon file; point them at the current one.
         if (OperatingSystem.IsWindows() && customHome is null && Environment.ProcessPath is { } processPath)
         {

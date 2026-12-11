@@ -112,7 +112,7 @@ public sealed partial class SyncEngine
     }
 
     public Task<DestinationReview> ReviewDestinationAsync(string slug, string path, CancellationToken ct = default) =>
-        RunAsync(() => Task.FromResult(ReadReview(slug, path).Review), ct);
+        RunReadAsync(() => Task.FromResult(ReadReview(slug, path).Review), ct);
 
     private ReviewState ReadReview(string slug, string path)
     {

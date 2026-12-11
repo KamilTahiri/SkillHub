@@ -16,7 +16,7 @@ public sealed record SyncDiagnostics(IReadOnlyList<ConflictBackup> Conflicts, IR
 
 public sealed partial class SyncEngine
 {
-    public Task<SyncDiagnostics> GetDiagnosticsAsync(CancellationToken ct = default) => RunAsync(() =>
+    public Task<SyncDiagnostics> GetDiagnosticsAsync(CancellationToken ct = default) => RunReadAsync(() =>
     {
         var backups = new List<ConflictBackup>();
         if (Directory.Exists(_discovery.ConflictsRoot))
@@ -139,7 +139,7 @@ public sealed partial class SyncEngine
         };
     }
 
-    public Task<ConflictPreview> GetConflictPreviewAsync(string id, CancellationToken ct = default) => RunAsync(() =>
+    public Task<ConflictPreview> GetConflictPreviewAsync(string id, CancellationToken ct = default) => RunReadAsync(() =>
     {
         using var document = JsonDocument.Parse(ReadConflict(id));
         var backup = document.RootElement;

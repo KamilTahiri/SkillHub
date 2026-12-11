@@ -1,7 +1,7 @@
 import { api } from './api.js';
 import { Latest, PROVIDERS, PROVIDER_LABELS, READERS, deployment, installedProviders, skillKey, tagSlug } from './state.js';
 import { icon } from './icons.js';
-import { button, confirmAction, h, modal, notify } from './ui.js';
+import { busy, button, confirmAction, h, modal, notify } from './ui.js';
 import { createLibrary } from './components/skillList.js';
 import { createReader } from './components/skillReader.js';
 import { createEditor } from './components/skillEditor.js';
@@ -11,6 +11,7 @@ import { createSettings } from './components/statusBar.js';
 import { openPalette } from './components/palette.js';
 import { createWorkspaces } from './components/workspaces.js';
 import { showOnboarding } from './components/onboarding.js';
+import { enableSync, promptEnableSync, showInspection } from './components/inspect.js';
 
 const views = Object.fromEntries(['library', 'reader', 'editor', 'explore', 'projects', 'settings']
   .map(name => [name, document.getElementById(name + '-screen')]));
@@ -20,6 +21,9 @@ const providerNames = PROVIDER_LABELS;
 const providerButton = document.getElementById('provider-overview');
 const themeButton = document.getElementById('quick-theme');
 const updateBanner = document.getElementById('update-banner');
+const inspectBanner = document.getElementById('inspect-banner');
+const modeBadge = document.getElementById('mode-badge');
+let mode = 'active';
 let online = false;
 for (const tab of nav.querySelectorAll('button')) { tab.prepend(icon(tab.dataset.route)); tab.title = tab.textContent.trim(); }
 const snapshotJob = new Latest();
@@ -56,8 +60,35 @@ const app = {
   exploreCatalog: () => navigate('explore', { catalog: true }),
   showOnboarding: () => showOnboarding(app),
   directImport: () => explore.directImport(),
-  applyUpdate
+  applyUpdate,
+  get mode() { return mode; },
+  setMode,
+  showInspection: () => showInspection(app, { onEnabled: afterEnable })
 };
+
+// Inspect-only first launch: a badge in the header and a strip under it until the user enables sync.
+function setMode(next) {
+  mode = next === 'inspect' ? 'inspect' : 'active';
+  document.documentElement.dataset.mode = mode;
+  const inspecting = mode === 'inspect';
+  modeBadge.hidden = !inspecting;
+  inspectBanner.hidden = !inspecting;
+  if (!inspecting) { inspectBanner.replaceChildren(); return; }
+  const enable = button([icon('sync'), 'Enable sync'], () => busy(enable, async () => { await enableSync(app); afterEnable(); }), 'primary small',
+    { 'data-inspect-action': 'enable' });
+  inspectBanner.replaceChildren(h('div', { class: 'update-strip-inner' },
+    h('span', { class: 'update-strip-icon', 'aria-hidden': 'true' }, icon('info')),
+    h('p', { class: 'update-strip-text' }, h('strong', {}, 'Inspect-only'),
+      h('span', { class: 'muted' }, ' · SkillHub shows the skills already on this PC and has not written to any AI tool folder.')),
+    h('div', { class: 'update-strip-actions' },
+      button('What will sync do?', () => app.showInspection(), 'quiet small', { 'data-inspect-action': 'review' }), enable)));
+}
+function afterEnable() {
+  setMode('active');
+  api.preferences().then(data => { if (data.onboarding_completed === false) showOnboarding(app); }).catch(() => {});
+}
+modeBadge.addEventListener('click', () => app.showInspection());
+window.addEventListener('skillhub:read-only', () => promptEnableSync(app));
 
 // Self-update: checked a few seconds after start and every six hours. A slim strip under the header names the new
 // version; "Later" hides it until a newer one appears (Settings › Updates and the command palette still offer it).
@@ -84,7 +115,10 @@ function showUpdate(info) {
     h('div', { class: 'update-strip-actions' }, apply, later)));
 }
 // Full-height screens (Explore) subtract the strip, so showing it never adds a page scrollbar.
-new ResizeObserver(() => document.documentElement.style.setProperty('--update-strip-height', updateBanner.offsetHeight + 'px')).observe(updateBanner);
+const strips = new ResizeObserver(() => document.documentElement.style.setProperty('--update-strip-height',
+  updateBanner.offsetHeight + inspectBanner.offsetHeight + 'px'));
+strips.observe(updateBanner);
+strips.observe(inspectBanner);
 async function checkSkillHubUpdate(refresh) {
   try { showUpdate(await api.updateStatus(refresh)); } catch { /* Offline: try again later. */ }
 }
@@ -434,8 +468,12 @@ themeButton.addEventListener('click', async () => {
 applyTheme('system');
 api.preferences().then(data => {
   if (!themeWrites) applyTheme(confirmedTheme = data.theme);
-  // First launch: the welcome sheet waits for the library so its counts are real.
-  if (data.onboarding_completed === false) firstSnapshot.then(() => showOnboarding(app));
+  // First launch: Inspect-only shows what SkillHub found first; the welcome sheet follows once sync is enabled.
+  api.syncMode().then(state => {
+    setMode(state.mode);
+    if (state.mode === 'inspect') firstSnapshot.then(() => app.showInspection());
+    else if (data.onboarding_completed === false) firstSnapshot.then(() => showOnboarding(app));
+  }).catch(() => { if (data.onboarding_completed === false) firstSnapshot.then(() => showOnboarding(app)); });
 }).catch(() => {}).finally(() => { themeButton.disabled = false; });
 migrateTags().finally(() => {
   refresh();

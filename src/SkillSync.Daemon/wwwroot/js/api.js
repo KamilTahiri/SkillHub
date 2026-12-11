@@ -10,6 +10,8 @@ export async function request(path, { method = 'GET', data, signal } = {}) {
   if (!response.ok) {
     let detail;
     try { detail = await response.json(); } catch { /* The host can return a response without a JSON body. */ }
+    // Inspect-only first launch: the app offers to enable sync instead of showing a bare error.
+    if (detail?.code === 'read_only') window.dispatchEvent(new CustomEvent('skillhub:read-only'));
     throw new ApiError(detail?.error ?? detail?.detail ?? ('Request failed (' + response.status + ').'), response.status);
   }
   return response.status === 204 ? null : response.json();
@@ -22,6 +24,8 @@ export const api = {
   resolveDestination: (name, path, version, action) => request(pathFor(name) + '/destination-review', { method: 'POST', data: { path, version, action } }),
   setPreference: (key, enabled) => request('/preferences/' + key, { method: 'PATCH', data: { enabled } }),
   status: signal => request('/status', { signal }),
+  syncMode: signal => request('/sync-mode', { signal }),
+  enableSync: () => request('/sync-mode/enable', { method: 'POST' }),
   githubAuth: signal => request('/github-auth', { signal }),
   setGithubAuth: data => request('/github-auth', { method: 'POST', data }),
   providers: signal => request('/providers', { signal }),

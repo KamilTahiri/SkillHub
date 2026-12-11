@@ -29,8 +29,15 @@ public sealed partial class SyncEngine
         _ = ObserveFileSystemChangesAsync([fullPath]);
     }
 
-    internal Task<bool> ObserveFileSystemChangesAsync(IReadOnlyCollection<string> paths, CancellationToken ct = default) =>
-        RunAsync(async () =>
+    private async Task<SyncReconciliationReport> InspectInsteadAsync(CancellationToken ct)
+    {
+        var report = await RefreshInspectionAsync(ct).ConfigureAwait(false);
+        return new SyncReconciliationReport(Guid.NewGuid(), report?.SkillCount ?? _managed.Count, 0, 0, 0, 0, 0);
+    }
+
+    internal Task<bool> ObserveFileSystemChangesAsync(IReadOnlyCollection<string> paths, CancellationToken ct = default) => _inspectOnly
+        ? InspectInsteadAsync(ct).ContinueWith(_ => true, TaskScheduler.Default)
+        : RunAsync(async () =>
         {
             var bySkill = new Dictionary<string, List<ObservedSkillPath>>(StringComparer.OrdinalIgnoreCase);
             foreach (var path in paths)
@@ -69,7 +76,10 @@ public sealed partial class SyncEngine
             return true;
         }, ct);
 
-    public Task<SyncReconciliationReport> SynchronizeAllAsync(CancellationToken ct = default) => RunAsync(async () =>
+    /// <summary>Reconciles every skill. While SkillHub only inspects, it re-reads the tool folders instead and writes nothing.</summary>
+    public Task<SyncReconciliationReport> SynchronizeAllAsync(CancellationToken ct = default) => _inspectOnly
+        ? InspectInsteadAsync(ct)
+        : RunAsync(async () =>
     {
         var previousProjectionCount = _projectionCount;
         await MigrateLegacyStoreAsync().ConfigureAwait(false);

@@ -43,8 +43,13 @@ public sealed partial class SyncEngine : IAsyncDisposable
             try
             {
                 _ledger = _storage.ReadLedger();
-                MigrateLedger();
-                RetireRemovedProviderCopies();
+                // Inspect-only (first launch, chosen by the desktop app): no ledger migration writes either.
+                _inspectOnly = SyncModeFile.Read(discovery) == SyncModeFile.Inspect;
+                if (!_inspectOnly)
+                {
+                    MigrateLedger();
+                    RetireRemovedProviderCopies();
+                }
             }
             catch (Exception exception) when (exception is System.Text.Json.JsonException or InvalidDataException)
             {
@@ -109,7 +114,20 @@ public sealed partial class SyncEngine : IAsyncDisposable
         }
     }
 
-    private async Task<T> RunAsync<T>(Func<Task<T>> command, CancellationToken ct)
+    /// <summary>Queues a command that changes the library or the AI tool folders; refused while SkillHub only inspects.</summary>
+    private Task<T> RunAsync<T>(Func<Task<T>> command, CancellationToken ct)
+    {
+        EnsureWritable();
+        return RunReadAsync(() =>
+        {
+            // The mode can change while the command waits in the queue.
+            EnsureWritable();
+            return command();
+        }, ct);
+    }
+
+    /// <summary>Queues a command that only reads, so it runs in order with the writes but also in Inspect-only mode.</summary>
+    private async Task<T> RunReadAsync<T>(Func<Task<T>> command, CancellationToken ct)
     {
         var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
         await _commands.Writer.WriteAsync(async () =>

@@ -207,6 +207,7 @@ public sealed partial class WorkspaceService : IDisposable
 
     private async Task ReprojectUmbrellaAsync(string id)
     {
+        if (_engine.IsInspectOnly) return;
         try { await SyncAsync(id).ConfigureAwait(false); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or KeyNotFoundException or ObjectDisposedException) { }
     }
@@ -294,6 +295,8 @@ public sealed partial class WorkspaceService : IDisposable
 
     private async Task<IReadOnlyList<WorkspaceStatus>> ReprojectChangedAsync()
     {
+        // Inspect-only: library skills are only shown, never written into projects.
+        if (_engine.IsInspectOnly) { lock (_changed) _changed.Clear(); return []; }
         string[] changed;
         lock (_changed)
         {
@@ -369,6 +372,7 @@ public sealed partial class WorkspaceService : IDisposable
 
     public async Task<WorkspaceStatus> RegisterAsync(string path, string? name, CancellationToken ct = default)
     {
+        _engine.EnsureWritable();
         var full = ValidateProjectPath(path);
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -390,6 +394,7 @@ public sealed partial class WorkspaceService : IDisposable
     public async Task<WorkspaceStatus> UpdateAsync(string id, IReadOnlyList<string>? skills, IReadOnlyList<string>? targets, string? name,
         CancellationToken ct = default, bool? keepLocal = null, bool? umbrella = null)
     {
+        _engine.EnsureWritable();
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -423,25 +428,76 @@ public sealed partial class WorkspaceService : IDisposable
     /// </summary>
     public async Task<int> RetireRemovedTargetsAsync(CancellationToken ct = default)
     {
+        if (_engine.IsInspectOnly) return 0;
         var count = 0;
-        foreach (var record in ReadAll().Where(record => record.Owned.Keys.Any(WorkspaceTargets.IsRetiredPath)).ToList())
+        foreach (var id in ReadAll().Where(record => record.Owned.Keys.Any(WorkspaceTargets.IsRetiredPath)).Select(record => record.Id).ToList())
         {
             try
             {
-                await SyncAsync(record.Id, null, ct).ConfigureAwait(false);
+                await WithdrawRetiredAsync(id, ct).ConfigureAwait(false);
                 count++;
             }
             catch (Exception error) when (error is not OperationCanceledException)
             {
                 // Shown with the project (inspect_projects, Projects screen) instead of failing silently in the background.
-                _issues[record.Id] = [new("retired tool folders", "SkillHub could not remove copies for tools it no longer supports: " + error.Message)];
+                _issues[id] = [new("retired tool folders", "SkillHub could not remove copies for tools it no longer supports: " + error.Message)];
             }
         }
         return count;
     }
 
+    /// <summary>
+    /// Deletes only the copies a project owns in retired tool folders (unedited ones; edited ones stay and are reported)
+    /// and rewrites the exclude blocks of the folders that held them. The current copies are not touched: on an umbrella
+    /// with thousands of files a full sync here took minutes during the 2.0 upgrade.
+    /// </summary>
+    private async Task WithdrawRetiredAsync(string id, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var record = Read(id);
+            if (!Directory.Exists(record.Path)) return;
+            var issues = new List<WorkspaceIssue>();
+            var verified = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var touched = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var relative in record.Owned.Keys.Where(WorkspaceTargets.IsRetiredPath).ToArray())
+            {
+                ct.ThrowIfCancellationRequested();
+                var child = ChildOf(relative);
+                if (child is not null) touched.Add(child);
+                var path = SkillPaths.Resolve(record.Path, relative, verified);
+                var onDisk = ReadHash(path);
+                if (onDisk is not null && onDisk != record.Owned[relative])
+                {
+                    record.Owned.Remove(relative);
+                    issues.Add(new(relative, "SkillHub no longer writes this tool's folder, but the copy was edited in the project, so SkillHub left it in place."));
+                    continue;
+                }
+                try
+                {
+                    if (onDisk is not null) File.Delete(path);
+                    record.Owned.Remove(relative);
+                    PruneEmptyFolders(child is null ? record.Path : Path.Combine(record.Path, child), Path.GetDirectoryName(path)!);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    issues.Add(new(relative, error.Message));
+                }
+            }
+            var folders = new List<string> { record.Path };
+            folders.AddRange(touched.Order(StringComparer.OrdinalIgnoreCase).Select(child => Path.Combine(record.Path, child)).Where(Directory.Exists));
+            WriteExcludeBlocks(record, folders, issues);
+            var earlier = (_issues.GetValueOrDefault(record.Id) ?? []).Where(issue => !WorkspaceTargets.IsRetiredPath(issue.Path) && issue.Path != "retired tool folders");
+            _issues[record.Id] = [.. earlier, .. issues];
+            await WriteAsync(record).ConfigureAwait(false);
+        }
+        finally { _gate.Release(); }
+    }
+
     public async Task<WorkspaceStatus> SyncAsync(string id, string? focus, CancellationToken ct = default)
     {
+        _engine.EnsureWritable();
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -456,6 +512,7 @@ public sealed partial class WorkspaceService : IDisposable
     /// <summary>Forgets a workspace. With <paramref name="removeFiles"/>, SkillHub first deletes the unedited files it wrote.</summary>
     public async Task<IReadOnlyList<WorkspaceIssue>> RemoveAsync(string id, bool removeFiles, CancellationToken ct = default)
     {
+        _engine.EnsureWritable();
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -531,6 +588,7 @@ public sealed partial class WorkspaceService : IDisposable
 
     private async Task ProjectAsync(WorkspaceRecord record, CancellationToken ct, string? focus = null)
     {
+        _engine.EnsureWritable();
         var issues = new List<WorkspaceIssue>();
         var missing = new List<string>();
         if (!Directory.Exists(record.Path))
@@ -546,16 +604,18 @@ public sealed partial class WorkspaceService : IDisposable
         var previousChildren = OwnedChildren(record);
         // An umbrella and a project registered in one of its subfolders write into the same folder: their skills merge
         // there, and neither overwrites as "foreign" nor deletes a copy the other still wants.
-        var shared = NeighbourFiles(record, desired.Keys.Select(key => Path.GetFullPath(SkillPaths.Resolve(record.Path, key))).ToHashSet(StringComparer.OrdinalIgnoreCase));
+        var shared = NeighbourFiles(record, desired.Keys.Select(key => SkillPaths.Within(record.Path, key)).ToHashSet(StringComparer.OrdinalIgnoreCase));
+        // Thousands of copies live under the same few folders: each folder is checked for reparse points once per pass.
+        var verified = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // Highest layer wins: a file the umbrella above already delivers into this folder belongs to the umbrella, so
         // this project does not claim (or rewrite) it; a copy it owned before is handed over below.
-        foreach (var key in desired.Keys.Where(key => shared.Above.Contains(Path.GetFullPath(SkillPaths.Resolve(record.Path, key)))).ToArray())
+        foreach (var key in desired.Keys.Where(key => shared.Above.Contains(SkillPaths.Within(record.Path, key))).ToArray())
             desired.Remove(key);
 
         foreach (var (relative, content) in desired)
         {
             ct.ThrowIfCancellationRequested();
-            var path = SkillPaths.Resolve(record.Path, relative);
+            var path = SkillPaths.Resolve(record.Path, relative, verified);
             var hash = ContentHasher.ComputeRawFileHash(content);
             var onDisk = ReadHash(path);
             if (onDisk == hash)
@@ -573,9 +633,10 @@ public sealed partial class WorkspaceService : IDisposable
             }
             try
             {
-                SkillPaths.AssertNoReparsePoints(Path.GetDirectoryName(path)!);
+                SkillPaths.AssertNoReparsePoints(Path.GetDirectoryName(path)!, verified);
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                await AtomicFileWriter.WriteTextAtomicallyAsync(path, content, ct).ConfigureAwait(false);
+                // A project copy is regenerated from the library on every sync, so it skips the flush to disk.
+                await AtomicFileWriter.WriteTextAtomicallyAsync(path, content, ct, durable: false).ConfigureAwait(false);
                 record.Owned[relative] = hash;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -586,7 +647,7 @@ public sealed partial class WorkspaceService : IDisposable
 
         foreach (var relative in record.Owned.Keys.Where(key => !desired.ContainsKey(key)).ToArray())
         {
-            var path = SkillPaths.Resolve(record.Path, relative);
+            var path = SkillPaths.Resolve(record.Path, relative, verified);
             if (shared.Wanted.Contains(Path.GetFullPath(path)))
             {
                 // The neighbouring project still delivers this copy: hand it over instead of deleting it.
@@ -615,8 +676,18 @@ public sealed partial class WorkspaceService : IDisposable
             }
         }
         // Each child repository of an umbrella gets its own exclude block, and the umbrella's own block is cleared (and vice versa).
+        WriteExcludeBlocks(record, ExcludeFolders(record, previousChildren.Concat(OwnedChildren(record))), issues);
+        record.LastSyncedAt = DateTimeOffset.UtcNow;
+        _issues[record.Id] = issues;
+        await WriteAsync(record).ConfigureAwait(false);
+    }
+
+    /// <summary>Writes the project's <c>.git/info/exclude</c> block in each folder (the project folder, umbrella children).</summary>
+    private void WriteExcludeBlocks(WorkspaceRecord record, IEnumerable<string> folders, List<WorkspaceIssue> issues)
+    {
         var keep = record.KeepLocal != false;
-        foreach (var folder in ExcludeFolders(record, previousChildren.Concat(OwnedChildren(record))))
+        var others = ReadAll().Where(other => other.Id != record.Id).Select(other => other.Path).ToArray();
+        foreach (var folder in folders)
         {
             var child = string.Equals(folder, record.Path, StringComparison.OrdinalIgnoreCase) ? null : Path.GetFileName(folder);
             IReadOnlyList<string> entries = !keep ? [] : child is null
@@ -629,7 +700,7 @@ public sealed partial class WorkspaceService : IDisposable
                 GitExclude.Write(folder, entries, owner);
                 // Before 1.10 an umbrella wrote its subfolder blocks without its own tag. Clear such a block unless it
                 // belongs to a project registered in that subfolder.
-                if (owner is not null && !ReadAll().Any(other => other.Id != record.Id && SamePath(other.Path, folder)))
+                if (owner is not null && !others.Any(other => SamePath(other, folder)))
                     GitExclude.Write(folder, [], null);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -637,9 +708,6 @@ public sealed partial class WorkspaceService : IDisposable
                 issues.Add(new(".git/info/exclude", "Could not keep the skill folders out of Git: " + error.Message));
             }
         }
-        record.LastSyncedAt = DateTimeOffset.UtcNow;
-        _issues[record.Id] = issues;
-        await WriteAsync(record).ConfigureAwait(false);
     }
 
     /// <summary>The umbrella's per-subfolder copies: one per direct subfolder, none in the umbrella folder itself, the
@@ -699,10 +767,10 @@ public sealed partial class WorkspaceService : IDisposable
         {
             if (!Directory.Exists(other.Path)) continue;
             foreach (var (relative, hash) in other.Owned)
-                owned[Path.GetFullPath(SkillPaths.Resolve(other.Path, relative))] = hash;
+                owned[SkillPaths.Within(other.Path, relative)] = hash;
             foreach (var relative in ExpandUmbrella(other, DesiredFiles(other, [])).Keys)
             {
-                var full = Path.GetFullPath(SkillPaths.Resolve(other.Path, relative));
+                var full = SkillPaths.Within(other.Path, relative);
                 if (relation == "subfolder_project" && mine is not null && mine.Contains(full)) continue;
                 wanted.Add(full);
                 if (relation == "umbrella") above.Add(full);
@@ -858,6 +926,7 @@ public sealed partial class WorkspaceService : IDisposable
 
     private async Task WriteAsync(WorkspaceRecord record)
     {
+        _engine.EnsureWritable();
         Directory.CreateDirectory(Root);
         await AtomicFileWriter.WriteTextAtomicallyAsync(RecordPath(record.Id), JsonSerializer.Serialize(record, Json)).ConfigureAwait(false);
     }

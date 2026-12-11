@@ -70,6 +70,8 @@ public static class BootstrapManager
 
     public static async Task EnsureBootstrapSkillSeededAsync(SyncEngine engine, CancellationToken ct = default)
     {
+        // Inspect-only: the bootstrap skill is written when the user enables sync.
+        if (engine.IsInspectOnly) return;
         var model = CreateBootstrapSkillModel();
         await engine.UpsertSkillDirectAsync(model, "bootstrap-seed", ct).ConfigureAwait(false);
     }

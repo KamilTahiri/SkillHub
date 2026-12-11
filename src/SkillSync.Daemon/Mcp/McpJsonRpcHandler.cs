@@ -219,6 +219,12 @@ public sealed partial class McpJsonRpcHandler
         {
             return SerializeError(idNode, -32602, "Tool arguments must be an object.");
         }
+        // Inspect-only first launch: reads work, every writing tool waits for the user to enable sync in the app.
+        if (_syncEngine.IsInspectOnly && !McpToolDefinitions.ReadOnlyTools.Contains(toolName))
+        {
+            return SerializeToolCallError(idNode, ReadOnlyModeException.Text);
+        }
+
         var arguments = supplied as JsonObject ?? new JsonObject();
         IReadOnlyList<string> retiredNotes;
         try
