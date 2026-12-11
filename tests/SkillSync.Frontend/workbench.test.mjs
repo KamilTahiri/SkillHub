@@ -49,7 +49,7 @@ const item = name => ({ slug: name.toLowerCase(), title: name, description: name
 async function fixtureServer() {
   let releaseSlow;
   const slowPreview = new Promise(resolve => { releaseSlow = resolve; });
-  const fixture = { appearance: {}, appearanceRequests: [], manyProviders: false, scopeRequests: [], triggerPrompts: [], learning: true, proposalApplied: null, updateApplied: false, onboarded: true, workspaces: [], workspaceUpdate: null, packUpload: null, packApply: null, releaseSlow, slowFinished: false, theme: 'dark', tray: true, startup: true, reviewed: null, applied: null, preparing: new Map(), prefetched: new Map(), skillsShPages: [], events: null, reads: 0 };
+  const fixture = { appearance: {}, appearanceRequests: [], manyProviders: false, scopeRequests: [], triggerPrompts: [], updateApplied: false, onboarded: true, workspaces: [], workspaceUpdate: null, packUpload: null, packApply: null, releaseSlow, slowFinished: false, theme: 'dark', tray: true, startup: true, reviewed: null, applied: null, preparing: new Map(), prefetched: new Map(), skillsShPages: [], events: null, reads: 0 };
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     const send = (value, status = 200) => {
@@ -138,16 +138,11 @@ async function fixtureServer() {
       }
       if (route === '/preferences') {
         if (req.method === 'PUT') fixture.theme = data.theme;
-        return send({ theme: fixture.theme, close_to_tray: fixture.tray, auto_start: fixture.startup, onboarding_completed: fixture.onboarded, continuous_learning: fixture.learning });
+        return send({ theme: fixture.theme, close_to_tray: fixture.tray, auto_start: fixture.startup, onboarding_completed: fixture.onboarded });
       }
       if (route === '/updates/skillhub') return send({ current_version: '1.4.0', current_commit: 'a'.repeat(40), latest_version: '1.4.1',
         latest_commit: 'b'.repeat(40), update_available: true, method: 'installer', source: 'github-api', summary: 'SkillHub 1.4.1 is available (you have 1.4.0).' });
       if (route === '/updates/skillhub/apply') { fixture.updateApplied = true; return send({ started: true, method: 'installer', message: 'Installing SkillHub 1.4.1.' }); }
-      if (route === '/preferences/learning') { fixture.learning = data.enabled; return send({ enabled: data.enabled }); }
-      if (route === '/proposals' && url.searchParams.get('skill') === 'fixture') return send({ proposals: fixture.proposalApplied ? [] : [{ id: 'p1', skill: 'fixture',
-        summary: 'Add the cache-busting step', instructions_markdown: 'Better body', source: 'mcp', created_at: '2026-11-17T10:00:00Z' }] });
-      if (route === '/proposals') return send({ proposals: [] });
-      if (route === '/proposals/p1/apply') { fixture.proposalApplied = true; return send({ skill: sample }); }
       if (route === '/preferences/onboarding') { fixture.onboarded = data.enabled; return send({ enabled: data.enabled }); }
       if (route === '/workspaces' && req.method === 'GET') return send({ workspaces: fixture.workspaces,
         targets: ['claude', 'codex', 'gemini', 'cursor', 'copilot'].map(id => ({ id, label: id + ' folder' })) });
@@ -473,7 +468,8 @@ test('workbench at desktop and docked sizes, with keyboard, themes, Markdown and
       assert.equal(await evaluate('document.querySelectorAll("#reader-screen li li").length'), 1);
       assert.equal(await evaluate('document.querySelector("#reader-screen article a")?.href'), 'https://example.com/?q=fixture&mode=2');
 
-      await wait('document.querySelector("#reader-screen .proposal-banner")?.textContent.includes("Add the cache-busting step")');
+      // 2.0 removed the proposals inbox: the reader shows no proposal banner.
+      assert.equal(await evaluate('document.querySelector("#reader-screen .proposal-banner")'), null);
       await textButton('Files');
       await textButton('references/notes.md');
       await wait('document.querySelector("dialog[open]")?.textContent.includes("Supporting notes")');
@@ -725,11 +721,10 @@ test('workbench at desktop and docked sizes, with keyboard, themes, Markdown and
       assert.equal(fixture.startup, true);
       assert.equal(fixture.tray, true);
 
-      // Continuous skill learning toggle and the Updates section.
+      // The Updates section; 2.0 removed the continuous skill learning toggle.
       await textButton('Appearance & Startup');
-      await wait('[...document.querySelectorAll("#settings-screen label")].some(l => l.textContent.includes("Let AI tools offer skill improvements"))');
-      await evaluate('[...document.querySelectorAll("#settings-screen label")].find(l => l.textContent.includes("Let AI tools offer skill improvements")).querySelector("input").click()');
-      await until(() => fixture.learning === false, 'Learning preference was not saved');
+      await wait('document.querySelector("#settings-screen").textContent.includes("Updates")');
+      assert.equal(await evaluate('document.querySelector("#settings-screen").textContent.includes("Continuous skill learning")'), false);
       await wait('document.querySelector("#settings-screen").textContent.includes("SkillHub 1.4.1 is available")');
       // The update notice is a slim strip under the header (not a dot in the crowded header) that stays tinted on hover.
       await wait('!document.querySelector("#update-banner").hidden');

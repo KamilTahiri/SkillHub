@@ -8,56 +8,36 @@ namespace SkillSync.Daemon.Mcp;
 /// <summary>Library-wide tools: context budget, scope, Skill Doctor for the whole library, trigger tester and project workspaces.</summary>
 public sealed partial class McpJsonRpcHandler
 {
-    private string ExecuteGetContextBudget()
+    /// <summary>Skill Doctor for one skill, or for the whole library with the always-loaded budget and connected AI tools.</summary>
+    private string ExecuteAudit(JsonObject args)
     {
-        var budget = ContextBudget.Calculate(_syncEngine.ListLibraryWithContents());
-        return JsonSerializer.Serialize(new
+        if (args["skill"]?.GetValue<string>() is { Length: > 0 } name)
         {
-            budget.Tokens, budget.Characters, budget.State, budget.Message, budget.SafeTokens, budget.LimitTokens,
-            budget.GlobalSkills, budget.ProjectOnlySkills, budget.OffSkills, budget.AlwaysLoadedBodiesTokens,
-            packs = budget.Packs.Select(pack => new
-            {
-                pack.Pack, pack.Label, pack.Kind, pack.Tokens, pack.GlobalSkills, pack.ProjectOnlySkills, pack.OffSkills,
-                skills = pack.Skills.Select(skill => new { skill.Name, skill.Tokens, skill.Scope })
-            }),
-            next_step = budget.State == "ok" ? null
-                : "Move niche packs off global sync with set_skill_scope (scope: project, source: <pack>), then enable them per repository with set_project_skills."
-        }, SnakeJson);
-    }
-
-    private async Task<string> ExecuteSetSkillScopeAsync(JsonObject args, CancellationToken ct)
-    {
-        var scope = args["scope"]?.GetValue<string>() ?? throw new ArgumentException("scope is required.");
-        var names = ResolveSkillSelection(args, required: true);
-        var before = ContextBudget.Calculate(_syncEngine.ListLibraryWithContents()).Tokens;
-        var result = await _syncEngine.SetScopeAsync(names, scope, "mcp:set_skill_scope", ct).ConfigureAwait(false);
-        var after = ContextBudget.Calculate(_syncEngine.ListLibraryWithContents());
-        return JsonSerializer.Serialize(new
-        {
-            status = result.Changed.Count > 0 ? "updated" : "unchanged",
-            result.Scope, result.Changed, result.Unchanged, result.Skipped,
-            always_loaded_tokens_before = before, always_loaded_tokens_after = after.Tokens, budget_state = after.State,
-            message = result.Scope == CanonicalSkillModel.ScopeProject
-                ? "These skills left the tools' global folders. Enable them for a repository with set_project_skills."
-                : null
-        }, SnakeJson);
-    }
-
-    private string ExecuteLintLibrary(JsonObject args)
-    {
+            var skill = _syncEngine.GetSkill(name) ?? throw new KeyNotFoundException($"Skill '{name}' was not found.");
+            return JsonSerializer.Serialize(SkillDoctor.Lint(skill, _syncEngine.ListSkills()), IndentedJson);
+        }
         var report = LibraryDoctor.Audit(_syncEngine.ListLibraryWithContents());
+        var budget = ContextBudget.Calculate(_syncEngine.ListLibraryWithContents());
         var all = args["include_clean_skills"]?.GetValue<bool>() ?? false;
         return JsonSerializer.Serialize(new
         {
             report.Score, report.SkillsChecked, report.Errors, report.Warnings,
-            budget = new { report.Budget.Tokens, report.Budget.State, report.Budget.Message },
+            budget = new
+            {
+                budget.Tokens, budget.State, budget.Message, budget.SafeTokens, budget.LimitTokens,
+                budget.GlobalSkills, budget.ProjectOnlySkills, budget.OffSkills,
+                packs = budget.Packs.Select(pack => new { pack.Pack, pack.Label, pack.Tokens, pack.GlobalSkills, pack.ProjectOnlySkills }),
+                next_step = budget.State == "ok" ? null
+                    : "Suggest making niche packs Project-only: set_skill_delivery (scope: project, sources: [<pack>]), then configure_project per repository."
+            },
             collisions = report.Collisions,
             missing_references = report.MissingReferences,
             skills = report.Skills.Where(skill => all || skill.Findings.Count > 0).Select(skill => new
             {
                 skill.Name, skill.Score, skill.Scope, skill.Pack,
                 findings = skill.Findings.Select(finding => new { finding.Severity, finding.Code, finding.Message })
-            })
+            }),
+            status = SyncStatus()
         }, SnakeJson);
     }
 
@@ -69,56 +49,87 @@ public sealed partial class McpJsonRpcHandler
         return JsonSerializer.Serialize(result, SnakeJson);
     }
 
-    private string ExecuteListProjects(JsonObject? args = null)
+    /// <summary>list_projects without arguments; inspect_project_skills with a path or project.</summary>
+    private string ExecuteInspectProjects(JsonObject args)
     {
-        var near = args?["path"]?.GetValue<string>();
-        string? full = null;
-        if (!string.IsNullOrWhiteSpace(near))
+        var path = args["path"]?.GetValue<string>();
+        var reference = args["project"]?.GetValue<string>();
+        if (string.IsNullOrWhiteSpace(path) && string.IsNullOrWhiteSpace(reference)) return ExecuteListProjects();
+        // A project name instead of a folder ("VampireAmongUs"): an agent started outside the project can still inspect it.
+        if (!string.IsNullOrWhiteSpace(reference) || !Path.IsPathFullyQualified(path!.Trim().Trim('"')))
         {
-            try { full = Path.GetFullPath(near.Trim().Trim('"')).TrimEnd('\\', '/'); }
-            catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException) { full = null; }
+            var name = string.IsNullOrWhiteSpace(reference) ? path! : reference;
+            path = (Workspaces.FindByNameOrId(name) ?? throw new ArgumentException(
+                $"No project matches '{name}'. inspect_projects without arguments lists every project with its id, name and path.")).Path;
         }
-        return JsonSerializer.Serialize(new
+        return JsonSerializer.Serialize(Workspaces.Inspect(path!), SnakeJson);
+    }
+
+    private string ExecuteListProjects() =>
+        JsonSerializer.Serialize(new
         {
             projects = Workspaces.List().Select(project => new
             {
                 project.Id, project.Name, project.Path, project.Exists, project.Skills, project.Targets, project.KeepLocal, project.GitRepo,
                 project.Umbrella, project.Children, also_global = project.AlsoGlobal, served_by_umbrella = project.ServedByUmbrella, project.MissingSkills, project.OffSkills, project.LastSyncedAt,
-                issues = project.Issues, shared_with = project.SharedWith, relation = full is null ? null : ProjectRelation(project.Path, full)
+                issues = project.Issues, shared_with = project.SharedWith
             }),
             targets = WorkspaceTargets.All,
-            hint = "Use set_project_skills with a project path to choose skills (or a whole tag/source pack) for that repository. " +
-                "Working outside a project folder: pick the project the user means, inspect it with inspect_project_skills (project: its name) and load its skills with get_skill."
+            hint = "Choose skills (or whole tag/source packs) for a repository with configure_project. " +
+                "Outside a project folder: inspect the project the user means (inspect_projects with project: its name) and load its skills with get_skill."
         }, SnakeJson);
-    }
 
-    /// <summary>How a project relates to the folder an agent works in: same, contains (the folder is inside it), inside (it is below the folder).</summary>
-    internal static string? ProjectRelation(string projectPath, string folder)
-    {
-        var root = Path.GetFullPath(projectPath).TrimEnd('\\', '/');
-        if (string.Equals(root, folder, StringComparison.OrdinalIgnoreCase)) return "same";
-        if (SkillPaths.IsInside(root, folder)) return "contains";
-        if (SkillPaths.IsInside(folder, root)) return "inside";
-        return null;
-    }
-
-    private async Task<string> ExecuteSetProjectSkillsAsync(JsonObject args, CancellationToken ct)
+    /// <summary>
+    /// create_project and set_project_skills in one tool: a folder that is not a project yet is registered (with its umbrella
+    /// hint and .git boundary warnings), an existing one gets its skills and folder settings changed.
+    /// </summary>
+    private async Task<string> ExecuteConfigureProjectAsync(JsonObject args, CancellationToken ct)
     {
         var path = args["path"]?.GetValue<string>() ?? throw new ArgumentException("path is required: the project folder.");
         var mode = args["mode"]?.GetValue<string>() ?? "add";
-        // Changing only the folder settings (umbrella mode, Keep local, targets) needs no skill names.
-        var settingsOnly = args["umbrella"] is not null || args["keep_local"] is not null || args["targets"] is not null;
-        var names = ResolveSkillSelection(args, required: mode != "replace" && !settingsOnly, out var matched);
-        var before = Workspaces.FindByPath(path)?.Skills.ToHashSet(StringComparer.OrdinalIgnoreCase) ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var targets = args["targets"] is JsonArray ? ReadStringList(args["targets"]) : null;
         var keepLocal = args["keep_local"]?.GetValue<bool>();
+        var umbrella = args["umbrella"]?.GetValue<bool>();
+        var existing = Workspaces.FindByPath(path);
+        // Registering a folder, or changing only folder settings (umbrella mode, Keep local, targets), needs no skill names.
+        var settingsOnly = existing is null || umbrella is not null || keepLocal is not null || targets is not null;
+        var names = ResolveSkillSelection(args, required: false, out var matched);
+        if (existing is not null && names.Count == 0 && !settingsOnly && mode != "replace")
+        {
+            // Registering a folder twice is idempotent: report the project as it is.
+            return JsonSerializer.Serialize(new
+            {
+                status = "unchanged",
+                project = new
+                {
+                    existing.Id, existing.Name, existing.Path, existing.Skills, existing.Targets, existing.KeepLocal, existing.GitRepo,
+                    also_global = existing.AlsoGlobal, existing.Issues, existing.Umbrella, existing.Children, shared_with = existing.SharedWith
+                },
+                message = "This folder is already a SkillHub project. Name skills, tags or sources to change its skills."
+            }, SnakeJson);
+        }
         ScopeChangeResult? scope = null;
-        if (args["make_project_only"]?.GetValue<bool>() == true && mode != "remove")
-            scope = await _syncEngine.SetScopeAsync(names, CanonicalSkillModel.ScopeProject, "mcp:set_project_skills", ct).ConfigureAwait(false);
-        var project = await Workspaces.SetSkillsByPathAsync(path, names, mode, targets, keepLocal, ct, args["umbrella"]?.GetValue<bool>()).ConfigureAwait(false);
+        if (args["make_project_only"]?.GetValue<bool>() == true && mode != "remove" && names.Count > 0)
+            scope = await _syncEngine.SetScopeAsync(names, CanonicalSkillModel.ScopeProject, "mcp:configure_project", ct).ConfigureAwait(false);
+
+        WorkspaceStatus project;
+        ProjectLocation? location = null;
+        var before = existing?.Skills.ToHashSet(StringComparer.OrdinalIgnoreCase) ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (existing is null)
+        {
+            if (mode == "remove") names = [];
+            var created = await Workspaces.CreateAsync(path, args["name"]?.GetValue<string>(), names, targets, keepLocal,
+                args["create_folder"]?.GetValue<bool>() ?? false, ct, umbrella).ConfigureAwait(false);
+            project = created.Project;
+            location = created.Location;
+        }
+        else
+        {
+            project = await Workspaces.SetSkillsByPathAsync(path, names, mode, targets, keepLocal, ct, umbrella).ConfigureAwait(false);
+        }
         return JsonSerializer.Serialize(new
         {
-            status = "synced",
+            status = existing is null ? "created" : "synced",
             project = new
             {
                 project.Id, project.Name, project.Path, project.Skills, project.Targets, project.KeepLocal, project.GitRepo,
@@ -131,8 +142,10 @@ public sealed partial class McpJsonRpcHandler
             removed = before.Where(skill => !project.Skills.Contains(skill, StringComparer.OrdinalIgnoreCase)).OrderBy(skill => skill, StringComparer.Ordinal).ToList(),
             made_project_only = scope?.Changed,
             untagged_in_project = UntaggedAmong(project.Skills),
+            umbrella = location?.Umbrella,
+            warnings = location?.Warnings,
             message = project.AlsoGlobal is { Count: > 0 } alsoGlobal
-                ? $"{alsoGlobal.Count} of these skills are Global, so they are served from the tools' global folders and no project copy is written. Pass make_project_only: true (or call set_skill_scope) to deliver them only in projects."
+                ? $"{alsoGlobal.Count} of these skills are Global, so they are served from the tools' global folders and no project copy is written. Pass make_project_only: true (or set_skill_delivery scope project) to deliver them only in projects."
                 : project.KeepLocal && project.GitRepo ? "Written and kept out of Git through .git/info/exclude." : "Written."
         }, SnakeJson);
     }
@@ -166,90 +179,54 @@ public sealed partial class McpJsonRpcHandler
         var action = (args["action"]?.GetValue<string>() ?? throw new ArgumentException("action is required: add, remove, rename, merge or delete."))
             .Trim().ToLowerInvariant();
         const string originator = "mcp:manage_tags";
+        var tags = ReadStringList(args["tags"]).Select(SyncEngine.NormalizeTag).Where(tag => tag.Length > 0).Distinct().ToList();
         switch (action)
         {
             case "add":
             case "remove":
             {
-                var tags = ReadStringList(args["tags"]).Concat(args["tag"]?.GetValue<string>() is { Length: > 0 } one ? [one] : []).ToList();
-                var skills = ReadStringList(args["skills"]).Concat(ReadStringList(args["names"])).ToList();
+                var skills = ReadStringList(args["skills"]);
                 if (args["source"]?.GetValue<string>() is { Length: > 0 } source) skills.AddRange(_syncEngine.SelectPack(null, source).Select(skill => skill.Name));
                 if (skills.Count == 0) throw new ArgumentException("skills is required: the skill slugs to tag (or a source pack).");
+                if (tags.Count == 0) throw new ArgumentException("tags is required.");
                 var result = await _syncEngine.EditTagsAsync(skills, action == "add" ? tags : [], action == "remove" ? tags : [], originator, ct)
                     .ConfigureAwait(false);
                 return JsonSerializer.Serialize(new
                 {
                     action, status = result.Changed.Count > 0 ? "updated" : "unchanged",
-                    tags = tags.Select(SyncEngine.NormalizeTag).Distinct(), result.Changed, result.Unchanged, result.Skipped
+                    tags, result.Changed, result.Unchanged, result.Skipped
                 }, SnakeJson);
             }
             case "rename":
             case "merge":
             {
-                var target = args["to"]?.GetValue<string>() ?? args["into"]?.GetValue<string>()
-                    ?? throw new ArgumentException($"'{(action == "merge" ? "into" : "to")}' is required.");
-                var into = SyncEngine.NormalizeTag(target);
-                var sources = ReadStringList(args["from"]).Concat(args["tag"]?.GetValue<string>() is { Length: > 0 } t ? [t] : [])
-                    .Select(SyncEngine.NormalizeTag).Where(tag => tag != into).Distinct().ToList();
-                if (args["from"] is JsonValue single && single.TryGetValue<string>(out var fromText) && !string.IsNullOrWhiteSpace(fromText))
-                    sources = sources.Append(SyncEngine.NormalizeTag(fromText)).Where(tag => tag != into).Distinct().ToList();
+                var into = SyncEngine.NormalizeTag(args["into"]?.GetValue<string>() ?? throw new ArgumentException("into is required: the tag to keep."));
+                var sources = ReadStringList(args["from"]).Select(SyncEngine.NormalizeTag).Where(tag => tag.Length > 0 && tag != into).Distinct().ToList();
                 if (sources.Count == 0) throw new ArgumentException("from is required: the tag (or tags) to rename or merge.");
                 var existed = _syncEngine.ListTags().Any(tag => tag.Tag == into && tag.SkillCount > 0);
                 var updated = new Dictionary<string, int>();
-                var undo = new List<Guid>();
                 foreach (var source in sources)
-                {
-                    var mutation = await _syncEngine.ChangeTagAsync(source, into, ct).ConfigureAwait(false);
-                    updated[source] = mutation.UpdatedSkills;
-                    if (mutation.UndoId is { } id) undo.Add(id);
-                }
+                    updated[source] = (await _syncEngine.ChangeTagAsync(source, into, ct).ConfigureAwait(false)).UpdatedSkills;
                 return JsonSerializer.Serialize(new
                 {
                     action, status = updated.Values.Sum() > 0 ? "updated" : "unchanged", into,
-                    merged_into_existing = existed, updated_skills = updated,
-                    undo_id = undo.Count == 1 ? undo[0].ToString() : null,
-                    message = undo.Count == 1 ? "Undo with manage_skill_tags action \"undo\" and this undo_id." : null
+                    merged_into_existing = existed, updated_skills = updated
                 }, SnakeJson);
             }
             case "delete":
             {
-                var tag = SyncEngine.NormalizeTag(args["tag"]?.GetValue<string>() ?? throw new ArgumentException("tag is required."));
-                var mutation = await _syncEngine.ChangeTagAsync(tag, null, ct).ConfigureAwait(false);
+                if (tags.Count == 0) throw new ArgumentException("tags is required: the tags to delete.");
+                var updated = new Dictionary<string, int>();
+                foreach (var tag in tags)
+                    updated[tag] = (await _syncEngine.ChangeTagAsync(tag, null, ct).ConfigureAwait(false)).UpdatedSkills;
                 return JsonSerializer.Serialize(new
                 {
-                    action, status = mutation.UpdatedSkills > 0 || mutation.UndoId is not null ? "deleted" : "unchanged", tag,
-                    updated_skills = mutation.UpdatedSkills, undo_id = mutation.UndoId?.ToString()
+                    action, status = updated.Values.Sum() > 0 ? "deleted" : "unchanged", tags, updated_skills = updated
                 }, SnakeJson);
             }
             default:
                 throw new ArgumentException("action must be add, remove, rename, merge or delete.");
         }
-    }
-
-    private async Task<string> ExecuteCreateProjectAsync(JsonObject args, CancellationToken ct)
-    {
-        var path = args["path"]?.GetValue<string>() ?? throw new ArgumentException("path is required: the project folder.");
-        var names = args["skills"] is not null || args["names"] is not null || args["tag"] is not null || args["source"] is not null
-                || args["tags"] is not null || args["sources"] is not null
-            ? ResolveSkillSelection(args, required: false) : [];
-        var targets = args["targets"] is JsonArray ? ReadStringList(args["targets"]) : null;
-        var result = await Workspaces.CreateAsync(path, args["name"]?.GetValue<string>(), names, targets, args["keep_local"]?.GetValue<bool>(),
-            args["create_folder"]?.GetValue<bool>() ?? false, ct, args["umbrella"]?.GetValue<bool>()).ConfigureAwait(false);
-        var project = result.Project;
-        return JsonSerializer.Serialize(new
-        {
-            status = result.Created ? "created" : "already_registered",
-            project = new
-            {
-                project.Id, project.Name, project.Path, project.Skills, project.Targets, project.KeepLocal, project.GitRepo,
-                files_written = project.FileCount, also_global = project.AlsoGlobal, project.Issues, project.Umbrella, project.Children, shared_with = project.SharedWith
-            },
-            umbrella = result.Location.Umbrella,
-            warnings = result.Location.Warnings,
-            message = result.Created
-                ? "Registered. Add skills with set_project_skills (or pass skills/tag/source here)."
-                : "This folder was already a SkillHub project; nothing was re-registered."
-        }, SnakeJson);
     }
 
     /// <summary>Managed skills among these names that carry no tag: a passive hint, never a reason to interrupt other work.</summary>
@@ -259,22 +236,6 @@ public sealed partial class McpJsonRpcHandler
         var untagged = _syncEngine.ListSkills().Where(skill => !skill.IsCatalogOnly && skill.SourceCategory != "system" &&
             wanted.Contains(skill.Name) && skill.Tags.Count == 0).Select(skill => skill.Name).OrderBy(name => name, StringComparer.Ordinal).ToList();
         return untagged.Count > 0 ? untagged : null;
-    }
-
-    private string ExecuteInspectProjectSkills(JsonObject args)
-    {
-        var path = args["path"]?.GetValue<string>();
-        var reference = args["project"]?.GetValue<string>();
-        // A project name instead of a folder ("VampireAmongUs"): an agent started outside the project can still inspect it.
-        if (!string.IsNullOrWhiteSpace(reference) || (path is not null && !Path.IsPathFullyQualified(path.Trim().Trim('"'))))
-        {
-            var name = string.IsNullOrWhiteSpace(reference) ? path! : reference;
-            path = (Workspaces.FindByNameOrId(name) ?? throw new ArgumentException(
-                $"No project matches '{name}'. list_projects shows every project with its id, name and path.")).Path;
-        }
-        if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("path is required: the folder you are working in (or project: a project name or id).");
-        var report = Workspaces.Inspect(path);
-        return JsonSerializer.Serialize(report, SnakeJson);
     }
 
     /// <summary>

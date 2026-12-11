@@ -151,13 +151,6 @@ public sealed partial class McpJsonRpcHandler
         });
     }
 
-    private string ExecuteLintSkill(JsonObject args)
-    {
-        var name = args["name"]?.GetValue<string>() ?? throw new ArgumentException("A skill name is required.");
-        var skill = _syncEngine.GetSkill(name) ?? throw new KeyNotFoundException($"Skill '{name}' was not found.");
-        return JsonSerializer.Serialize(SkillDoctor.Lint(skill, _syncEngine.ListSkills()), IndentedJson);
-    }
-
     private static string Truncate(string? value, int length) =>
         string.IsNullOrEmpty(value) ? string.Empty : value.Length <= length ? value : value[..(length - 1)] + "…";
 }

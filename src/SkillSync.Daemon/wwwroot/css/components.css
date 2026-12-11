@@ -2091,10 +2091,6 @@ dialog.onboarding { width: min(640px, calc(100vw - 32px)); padding: 0; }
 .script-trust { margin: 4px 0 0; font-size: .82rem; color: var(--secondary); }
 
 /* Saved skill improvements. */
-.proposal-banner { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; padding: 12px 14px; border: 1px solid var(--accent); border-radius: 12px; background: var(--accent-soft); }
-.proposal-banner ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-.proposal-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; align-items: center; }
-.proposal-row p { margin: 0; }
 
 /* Library health: always-loaded budget meter, scope badges, library audit and trigger tester. */
 .library-health-row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }

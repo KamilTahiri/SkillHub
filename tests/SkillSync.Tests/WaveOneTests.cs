@@ -147,7 +147,7 @@ public sealed class WaveOneTests : IDisposable
         Assert.Equal("Field list.", fileText);
         Assert.Equal(2, (await Call("resources/templates/list"))["resourceTemplates"]!.AsArray().Count);
 
-        var lint = await Call("tools/call", new { name = "lint_skill", arguments = new { name = "pdf-forms" } });
+        var lint = await Call("tools/call", new { name = "audit", arguments = new { skill = "pdf-forms" } });
         Assert.Contains("\"score\"", lint["content"]![0]!["text"]!.GetValue<string>());
         var initialize = await Call("initialize", new { protocolVersion = "2025-06-18", capabilities = new { }, clientInfo = new { name = "t", version = "1" } });
         Assert.NotNull(initialize["capabilities"]!["prompts"]);

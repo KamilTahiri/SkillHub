@@ -47,9 +47,9 @@ public sealed partial class McpJsonRpcHandler
     }
 
     /// <summary>
-    /// Matches each entry to a project the way list_projects shows it: id, then name (case-insensitive, must be unique),
+    /// Matches each entry to a project the way inspect_projects shows it: id, then name (case-insensitive, must be unique),
     /// then folder path. An absolute path to an existing folder that is not a project yet is accepted and registered on
-    /// attach, like set_project_skills does.
+    /// attach, like configure_project does.
     /// </summary>
     private List<ImportProject> ResolveImportProjects(IReadOnlyList<string> entries)
     {
@@ -62,7 +62,7 @@ public sealed partial class McpJsonRpcHandler
             var byName = byId is null ? registered.Where(project => string.Equals(project.Name, entry, StringComparison.OrdinalIgnoreCase)).ToList() : [];
             if (byName.Count > 1)
                 throw new ArgumentException($"Several projects are named '{entry}': " + string.Join(", ", byName.Select(project => project.Path)) +
-                    ". Pass the project's id or path from list_projects instead.");
+                    ". Pass the project's id or path from inspect_projects instead.");
             var match = byId ?? byName.FirstOrDefault() ?? (Path.IsPathFullyQualified(entry) ? Workspaces.FindByPath(entry) : null);
             if (match is not null)
             {
@@ -71,7 +71,7 @@ public sealed partial class McpJsonRpcHandler
                 continue;
             }
             if (!Path.IsPathFullyQualified(entry))
-                throw new ArgumentException($"No project matches '{entry}'. Use a project id, name or path from list_projects, or the full absolute path of the project folder.");
+                throw new ArgumentException($"No project matches '{entry}'. Use a project id, name or path from inspect_projects, or the full absolute path of the project folder.");
             var full = Workspaces.CheckProjectPath(entry);
             if (!result.Any(item => string.Equals(item.Path, full, StringComparison.OrdinalIgnoreCase)))
                 result.Add(new ImportProject(full, null, Path.GetFileName(full)));
@@ -118,7 +118,7 @@ public sealed partial class McpJsonRpcHandler
         string? note = null;
         if (scope == CanonicalSkillModel.ScopeGlobal && placement.ScopeSource == "default")
             note = "Imported as Global because no scope or projects were given: its description now loads into every chat." +
-                (nearOrOver ? $" The always-loaded budget is '{budget.State}'. Ask the user whether to make it Project-only (set_skill_scope, then set_project_skills)." : string.Empty);
+                (nearOrOver ? $" The always-loaded budget is '{budget.State}'. Ask the user whether to make it Project-only (set_skill_delivery scope project, then configure_project)." : string.Empty);
         else if (scope == CanonicalSkillModel.ScopeGlobal && nearOrOver)
             note = $"Imported as Global while the always-loaded budget is '{budget.State}'.";
         else if (scope == CanonicalSkillModel.ScopeGlobal && placement.Projects.Count > 0)
@@ -126,7 +126,7 @@ public sealed partial class McpJsonRpcHandler
                 ? "The skill is Global, so those projects get it from the global folders (no project copy is written). Use scope 'project' to load it only in those projects."
                 : "The skill is Global but synced to no AI tool yet, so the projects got their own copies. Use scope 'project' to keep it out of other chats for good.";
         else if (scope == CanonicalSkillModel.ScopeProject && attached.Count == 0)
-            note = "Project-only but not attached to any project yet: attach it with set_project_skills.";
+            note = "Project-only but not attached to any project yet: attach it with configure_project.";
 
         return new Dictionary<string, object?>
         {

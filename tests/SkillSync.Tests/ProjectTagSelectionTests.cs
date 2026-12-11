@@ -81,7 +81,7 @@ public sealed class ProjectTagSelectionTests : IDisposable
         Directory.CreateDirectory(project);
 
         // One call, two tags: every skill carrying either tag.
-        var first = await Call(rpc, "set_project_skills", new { path = project, tags = new[] { "blender", "roblox" } });
+        var first = await Call(rpc, "configure_project", new { path = project, tags = new[] { "blender", "roblox" } });
         Assert.Equal(["blender-core", "blender-sculpt", "roblox-ui"], Strings(first["project"]!["skills"]));
         Assert.Equal(2, first["matched"]!["tag:blender"]!.GetValue<int>());
         Assert.Equal(1, first["matched"]!["tag:roblox"]!.GetValue<int>());
@@ -90,28 +90,29 @@ public sealed class ProjectTagSelectionTests : IDisposable
         Assert.True(File.Exists(Path.Combine(project, ".claude", "skills", "blender-sculpt", "SKILL.md")));
 
         // Detach by tag: only that tag's skills leave, files included.
-        var removed = await Call(rpc, "set_project_skills", new { path = project, tags = new[] { "blender" }, mode = "remove" });
+        var removed = await Call(rpc, "configure_project", new { path = project, tags = new[] { "blender" }, mode = "remove" });
         Assert.Equal(["roblox-ui"], Strings(removed["project"]!["skills"]));
         Assert.Equal(["blender-core", "blender-sculpt"], Strings(removed["removed"]));
         Assert.False(File.Exists(Path.Combine(project, ".claude", "skills", "blender-sculpt", "SKILL.md")));
 
         // Sources work the same way; untagged skills in the project are reported passively.
-        var personal = await Call(rpc, "set_project_skills", new { path = project, sources = new[] { "personal" } });
+        var personal = await Call(rpc, "configure_project", new { path = project, sources = new[] { "personal" } });
         Assert.Equal(["chat-handoff", "game-feel", "roblox-ui"], Strings(personal["project"]!["skills"]));
         Assert.Equal(["chat-handoff"], Strings(personal["untagged_in_project"]));
 
         // Tags plus sources keep only skills matching both.
-        var narrow = await Call(rpc, "set_project_skills", new { path = project, tags = new[] { "3d" }, sources = new[] { "acme/blender" }, mode = "replace" });
+        var narrow = await Call(rpc, "configure_project", new { path = project, tags = new[] { "3d" }, sources = new[] { "acme/blender" }, mode = "replace" });
         Assert.Equal(["blender-core"], Strings(narrow["project"]!["skills"]));
         Assert.Equal(["blender-core"], Strings(narrow["selected"]));
         Assert.Null(narrow["untagged_in_project"]);
 
-        // The legacy single tag/source arguments still select a pack.
-        var legacy = await Call(rpc, "set_project_skills", new { path = project, tag = "3d" });
-        Assert.Equal(["blender-core", "mesh-tools"], Strings(legacy["project"]!["skills"]));
+        // 2.0 dropped the single tag/source spellings: the schema rejects them instead of guessing.
+        await Call(rpc, "configure_project", new { path = project, tag = "3d" }, expectError: true);
+        var plural = await Call(rpc, "configure_project", new { path = project, tags = new[] { "3d" } });
+        Assert.Equal(["blender-core", "mesh-tools"], Strings(plural["project"]!["skills"]));
 
         // A typo never silently does nothing.
-        var error = await Call(rpc, "set_project_skills", new { path = project, tags = new[] { "blendr" } }, expectError: true);
+        var error = await Call(rpc, "configure_project", new { path = project, tags = new[] { "blendr" } }, expectError: true);
         Assert.Contains("list_tags", error.GetValue<string>());
     }
 
@@ -121,10 +122,10 @@ public sealed class ProjectTagSelectionTests : IDisposable
         await using var engine = await LibraryAsync();
         var rpc = await Initialized(engine);
 
-        var scope = await Call(rpc, "set_skill_scope", new { scope = "project", sources = new[] { "acme/blender", "acme/roblox" } });
-        Assert.Equal(["blender-core", "blender-sculpt", "roblox-ui"], Strings(scope["changed"]));
+        var scope = await Call(rpc, "set_skill_delivery", new { scope = "project", sources = new[] { "acme/blender", "acme/roblox" } });
+        Assert.Equal(["blender-core", "blender-sculpt", "roblox-ui"], Strings(scope["scope"]!["changed"]));
 
-        var created = await Call(rpc, "create_project", new { path = Path.Combine(_projects, "art"), create_folder = true, tags = new[] { "3d", "gamedev" } });
+        var created = await Call(rpc, "configure_project", new { path = Path.Combine(_projects, "art"), create_folder = true, tags = new[] { "3d", "gamedev" } });
         Assert.Equal(["blender-core", "game-feel", "mesh-tools"], Strings(created["project"]!["skills"]));
     }
 
@@ -133,23 +134,21 @@ public sealed class ProjectTagSelectionTests : IDisposable
     {
         var tools = McpToolDefinitions.GetToolsJsonArray();
         JsonNode Tool(string name) => tools.Single(tool => tool!["name"]!.GetValue<string>() == name)!;
-        foreach (var name in new[] { "set_project_skills", "set_skill_scope", "create_project" })
+        foreach (var name in new[] { "configure_project", "set_skill_delivery" })
         {
             var properties = Tool(name)["inputSchema"]!["properties"]!;
             Assert.Equal("array", properties["tags"]!["type"]!.GetValue<string>());
             Assert.Equal("array", properties["sources"]!["type"]!.GetValue<string>());
+            Assert.Null(properties["tag"]);
+            Assert.Null(properties["source"]);
         }
-        Assert.Contains("mode: 'remove'", Tool("set_project_skills")["description"]!.GetValue<string>());
+        Assert.Equal(["add", "remove", "replace"], Tool("configure_project")["inputSchema"]!["properties"]!["mode"]!["enum"]!.AsArray().Select(node => node!.GetValue<string>()));
 
-        var create = Tool("create_skill");
-        Assert.Contains("1-3 short lowercase tags", create["description"]!.GetValue<string>());
-        Assert.Contains("list_tags", create["inputSchema"]!["properties"]!["tags"]!["description"]!.GetValue<string>());
-        var update = Tool("update_skill");
-        Assert.Contains("minor edits", update["description"]!.GetValue<string>());
-        Assert.Contains("Omit for minor edits", update["inputSchema"]!["properties"]!["tags"]!["description"]!.GetValue<string>());
-        foreach (var name in new[] { "apply_skill_import", "import_community_skill" })
-            Assert.Contains("manage_tags", Tool(name)["description"]!.GetValue<string>());
-        Assert.Contains("never interrupt unrelated work", Tool("list_tags")["description"]!.GetValue<string>());
+        var tags = Tool("save_skill")["inputSchema"]!["properties"]!["tags"]!["description"]!.GetValue<string>();
+        Assert.Contains("1-3 existing lowercase tags", tags);
+        Assert.Contains("list_tags", tags);
+        Assert.Contains("Omit on minor edits", tags);
+        Assert.Contains("Check it before tagging", Tool("list_tags")["description"]!.GetValue<string>());
     }
 
     [Fact]
@@ -159,18 +158,14 @@ public sealed class ProjectTagSelectionTests : IDisposable
         var rpc = new McpJsonRpcHandler(engine, null, engine.Discovery);
         var init = JsonNode.Parse((await rpc.ProcessMessageAsync("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"""))!)!;
         var instructions = init["result"]!["instructions"]!.GetValue<string>();
-        Assert.Contains("Tag hygiene: reuse existing tags (list_tags)", instructions);
-        Assert.Contains("never interrupting unrelated tasks", instructions);
-        Assert.Contains("set_project_skills also takes tags or sources", instructions);
+        Assert.Contains("00-skillhub-bootstrap", instructions);
 
-        var bootstrap = BootstrapManager.CreateBootstrapSkillModel(continuousLearning: false).InstructionsMarkdown;
-        Assert.Contains("12. **TAG HYGIENE", bootstrap);
-        Assert.Contains("Reuse existing tags first", bootstrap);
-        Assert.Contains("always pass 1–3 short, lowercase tags", bootstrap);
-        Assert.Contains("leave `tags` out for minor edits", bootstrap);
-        Assert.Contains("`untagged`", bootstrap);
-        Assert.Contains("Never interrupt an unrelated coding task", bootstrap);
-        Assert.Contains("mode: \"remove\"", bootstrap);
+        var bootstrap = BootstrapManager.CreateBootstrapSkillModel().InstructionsMarkdown;
+        Assert.Contains("## Tags", bootstrap);
+        Assert.Contains("Reuse existing tags", bootstrap);
+        Assert.Contains("1-3 short lowercase tags", bootstrap);
+        Assert.Contains("leave tags alone on minor edits", bootstrap);
+        Assert.Contains("Never interrupt unrelated work about tags", bootstrap);
         Assert.DoesNotContain("CONTINUOUS SKILL LEARNING", bootstrap);
     }
 

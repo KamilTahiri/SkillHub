@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using SkillSync.Daemon.Core.Engine;
 using SkillSync.Daemon.Core.Models;
+using SkillSync.Daemon.Core.Parsing;
 using SkillSync.Daemon.Mcp;
 using SkillSync.Daemon.Watchers;
 using Xunit;
@@ -56,7 +57,7 @@ public sealed class ReleaseEightTests : IDisposable
     [Fact]
     public void BootstrapAndToolSchemasTeachTriggerPlusPointerDescriptions()
     {
-        var bootstrap = BootstrapManager.CreateBootstrapSkillModel(continuousLearning: true);
+        var bootstrap = BootstrapManager.CreateBootstrapSkillModel();
         Assert.Contains("trigger + pointer, never a summary of the rules", bootstrap.InstructionsMarkdown);
         Assert.Contains("umbrella: true", bootstrap.InstructionsMarkdown);
         Assert.Contains("Read the full SKILL.md", bootstrap.WhenToUse);
@@ -65,14 +66,10 @@ public sealed class ReleaseEightTests : IDisposable
         Assert.DoesNotContain(SkillDoctor.Lint(bootstrap).Findings, finding => finding.Code == "description-summary");
 
         var tools = McpToolDefinitions.GetToolsJsonArray();
-        foreach (var name in new[] { "create_skill", "update_skill" })
-        {
-            var description = tools.Single(tool => tool!["name"]!.GetValue<string>() == name)!["inputSchema"]!["properties"]!["description"]!["description"]!.GetValue<string>();
-            Assert.Contains("trigger + pointer", description);
-            Assert.Contains("MUST read the full SKILL.md", description);
-        }
-        foreach (var name in new[] { "create_project", "set_project_skills" })
-            Assert.NotNull(tools.Single(tool => tool!["name"]!.GetValue<string>() == name)!["inputSchema"]!["properties"]!["umbrella"]);
+        var description = tools.Single(tool => tool!["name"]!.GetValue<string>() == "save_skill")!["inputSchema"]!["properties"]!["description"]!["description"]!.GetValue<string>();
+        Assert.Contains("trigger + pointer", description, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("MUST read the full SKILL.md", description);
+        Assert.NotNull(tools.Single(tool => tool!["name"]!.GetValue<string>() == "configure_project")!["inputSchema"]!["properties"]!["umbrella"]);
     }
 
     [Fact]
@@ -93,7 +90,7 @@ public sealed class ReleaseEightTests : IDisposable
 
         var rpc = new McpJsonRpcHandler(engine, null, engine.Discovery);
         await rpc.ProcessMessageAsync("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}""");
-        var created = await Call(rpc, "create_project", new { path = umbrella, skills = new[] { "roblox-ui" }, umbrella = true });
+        var created = await Call(rpc, "configure_project", new { path = umbrella, skills = new[] { "roblox-ui" }, umbrella = true });
         Assert.True(created["project"]!["umbrella"]!.GetValue<bool>());
         Assert.Equal(["obby", "tycoon"], Strings(created["project"]!["children"]));
 
@@ -111,10 +108,10 @@ public sealed class ReleaseEightTests : IDisposable
         foreach (var ignored in new[] { ".vs", "node_modules", ".idea" }) Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(umbrella, ignored)));
 
         // inspect_project_skills shows the umbrella and its children, and a child sees its skills without a .git boundary warning.
-        var inspected = await Call(rpc, "inspect_project_skills", new { path = umbrella });
+        var inspected = await Call(rpc, "inspect_projects", new { path = umbrella });
         Assert.True(inspected["projects"]![0]!["umbrella"]!.GetValue<bool>());
         Assert.Equal(["obby", "tycoon"], Strings(inspected["projects"]![0]!["children"]));
-        var inside = await Call(rpc, "inspect_project_skills", new { path = obby });
+        var inside = await Call(rpc, "inspect_projects", new { path = obby });
         Assert.DoesNotContain(Strings(inside["warnings"]), warning => warning.Contains(".git boundary"));
         Assert.Contains(inside["on_disk"]!.AsArray(), item => item!["slug"]!.GetValue<string>() == "roblox-ui" && item["managed_by_skill_hub"]!.GetValue<bool>());
 
@@ -126,7 +123,7 @@ public sealed class ReleaseEightTests : IDisposable
         Assert.True(File.Exists(deployed), "the watcher did not deploy into the new subfolder");
 
         // Back to a single folder: the children's copies and exclude blocks go, the root gets one copy.
-        var single = await Call(rpc, "set_project_skills", new { path = umbrella, skills = Array.Empty<string>(), umbrella = false });
+        var single = await Call(rpc, "configure_project", new { path = umbrella, skills = Array.Empty<string>(), umbrella = false });
         Assert.False(single["project"]!["umbrella"]!.GetValue<bool>());
         Assert.False(Directory.Exists(Path.Combine(obby, ".claude", "skills", "roblox-ui")));
         Assert.DoesNotContain("roblox-ui", File.ReadAllText(Path.Combine(obby, ".git", "info", "exclude")));
@@ -156,12 +153,12 @@ public sealed class ReleaseEightTests : IDisposable
         using var workspaces = new WorkspaceService(engine, engine.Discovery);
         var rpc = new McpJsonRpcHandler(engine, null, engine.Discovery, workspaces);
         await rpc.ProcessMessageAsync("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}""");
-        await Call(rpc, "create_project", new { path = umbrella, skills = new[] { "roblox-ui", "roblox-luau", "roblox-development" }, umbrella = true });
+        await Call(rpc, "configure_project", new { path = umbrella, skills = new[] { "roblox-ui", "roblox-luau", "roblox-development" }, umbrella = true });
 
-        var updated = await Call(rpc, "update_skill", new
+        var updated = await Call(rpc, "save_skill", new
         {
-            name = "roblox-development",
-            upsert_supporting_files = new[] { new { relative_path = "references/asset-workflow.md", content = "# Assets\n\nLesson one.\n" } }
+            name = "roblox-development", expected_hash = ContentHasher.ComputeContentHash(engine.GetSkill("roblox-development")!),
+            files = new Dictionary<string, string> { ["references/asset-workflow.md"] = "# Assets\n\nLesson one.\n" }
         });
 
         // No waiting: the copies must already be there when the tool answers.
@@ -181,10 +178,10 @@ public sealed class ReleaseEightTests : IDisposable
         // In the live app writing the global copies can outlast the debounce, so the background pass starts during the
         // call. The tool still waits for it and still reports the project.
         workspaces.ChangeDebounce = TimeSpan.Zero;
-        var early = await Call(rpc, "update_skill", new
+        var early = await Call(rpc, "save_skill", new
         {
-            name = "roblox-development",
-            upsert_supporting_files = new[] { new { relative_path = "references/asset-workflow.md", content = "# Assets\n\nSecond lesson.\n" } }
+            name = "roblox-development", expected_hash = updated["content_hash"]!.GetValue<string>(),
+            files = new Dictionary<string, string> { ["references/asset-workflow.md"] = "# Assets\n\nSecond lesson.\n" }
         });
         Assert.Equal("Games", Assert.Single(early["projects_updated"]!.AsArray())!["name"]!.GetValue<string>());
         foreach (var child in children)
@@ -195,7 +192,7 @@ public sealed class ReleaseEightTests : IDisposable
         {
             Name = "css-notes", Title = "CSS notes", Description = "CSS notes. Use when styling pages.", InstructionsMarkdown = "Body."
         }, "test");
-        var unrelated = await Call(rpc, "update_skill", new { name = "css-notes", description = "CSS layout notes. Use when styling pages." });
+        var unrelated = await Call(rpc, "save_skill", new { name = "css-notes", description = "CSS layout notes. Use when styling pages.", expected_hash = ContentHasher.ComputeContentHash(engine.GetSkill("css-notes")!) });
         Assert.Null(unrelated["projects_updated"]);
     }
 
@@ -230,12 +227,12 @@ public sealed class ReleaseEightTests : IDisposable
         Assert.Equal(current, session.ClientFolder);
         await Send(new { jsonrpc = "2.0", id = 1, method = "initialize", @params = new { protocolVersion = "2025-06-18" } });
         await Send(new { jsonrpc = "2.0", method = "notifications/initialized" });
-        await Call(rpc, "create_project", new { path = umbrella, skills = new[] { "roblox-luau" }, umbrella = true });
+        await Call(rpc, "configure_project", new { path = umbrella, skills = new[] { "roblox-luau" }, umbrella = true });
 
         var result = await Send(new
         {
             jsonrpc = "2.0", id = 2, method = "tools/call",
-            @params = new { name = "update_skill", arguments = new { name = "roblox-luau", instructions_markdown = "Updated body." } }
+            @params = new { name = "save_skill", arguments = new { name = "roblox-luau", instructions_markdown = "Updated body.", expected_hash = ContentHasher.ComputeContentHash(engine.GetSkill("roblox-luau")!) } }
         });
         var payload = JsonNode.Parse(result["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
         var project = Assert.Single(payload["projects_updated"]!.AsArray())!;

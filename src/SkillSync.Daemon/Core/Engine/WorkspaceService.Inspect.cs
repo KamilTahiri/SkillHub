@@ -117,7 +117,7 @@ public sealed partial class WorkspaceService
         }
         var also = skills.Where(skill => skill.AlsoGlobal).Select(skill => skill.Slug).ToList();
         if (also.Count > 0)
-            warnings.Add($"{also.Count} chosen skill(s) are Global, so they are served from the global folders and no project copy is written: {string.Join(", ", also)}. Suggest Project-only (set_skill_scope) if they belong only here.");
+            warnings.Add($"{also.Count} chosen skill(s) are Global, so they are served from the global folders and no project copy is written: {string.Join(", ", also)}. Suggest Project-only (set_skill_delivery) if they belong only here.");
 
         var owned = records.SelectMany(item => item.Record.Owned.Keys.Select(relative =>
             Path.GetFullPath(Path.Combine(item.Root, relative)))).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -138,10 +138,10 @@ public sealed partial class WorkspaceService
             .ToList();
         var guidance = records.Count > 0
             ? "Judge relevance from slug, description and tags against the files in this workspace. If you are unsure whether a skill belongs here, " +
-              "ask the user about those specific skills before adding or removing anything (set_project_skills)."
+              "ask the user about those specific skills before adding or removing anything (configure_project)."
             : "No SkillHub project covers this folder, so project-bound skills are not on disk here. When the user refers to a specific project or domain, " +
-              (below.Count > 0 ? "match it against projects_below (or list_projects), " : "match it against list_projects, ") +
-              "call inspect_project_skills with that project's name or path, and load the skills you need with get_skill.";
+              (below.Count > 0 ? "match it against projects_below (or inspect_projects), " : "match it against inspect_projects, ") +
+              "call inspect_projects with that project's name or path, and load the skills you need with get_skill.";
 
         return new ProjectInspection(full, exists, git,
             records.Select(item => new InspectedProject(item.Record.Id, item.Record.Name, item.Root,

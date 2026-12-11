@@ -61,7 +61,7 @@ public static class ContentHasher
     public const int ContentHashLength = 16;
 
     /// <summary>
-    /// The short fingerprint an agent passes back as update_skill's expected_hash: a prefix of the semantic hash, so it
+    /// The short fingerprint an agent passes back as save_skill's expected_hash: a prefix of the semantic hash, so it
     /// changes with every canonical edit (body, metadata, targets, bundle files) and never with formatting alone.
     /// </summary>
     public static string ComputeContentHash(CanonicalSkillModel model) => ComputeSemanticHash(model)[..ContentHashLength];

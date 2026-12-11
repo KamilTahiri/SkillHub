@@ -129,7 +129,7 @@ public sealed class ClaudeDesktopAndDiagnosticsTests : IDisposable
         var rpc = new McpJsonRpcHandler(engine, discovery: discovery);
         await rpc.ProcessMessageAsync("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}""");
         var list = await rpc.ProcessMessageAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""");
-        Assert.Contains("\"browse_community_repo\"", list);
+        Assert.Contains("\"find_community_skills\"", list);
         Assert.Contains("\"preview_community_skill\"", list);
         Assert.Contains("skills.sh", list);
 
@@ -137,8 +137,7 @@ public sealed class ClaudeDesktopAndDiagnosticsTests : IDisposable
         Assert.True(missing!.Contains("isError") || missing.Contains("\"error\""), missing);
 
         var bootstrap = BootstrapManager.CreateBootstrapSkillModel();
-        Assert.Contains("preview_community_skill", bootstrap.InstructionsMarkdown);
-        Assert.Contains("browse_community_repo", bootstrap.InstructionsMarkdown);
+        Assert.Contains("import_skill", bootstrap.InstructionsMarkdown);
     }
 
     public void Dispose()

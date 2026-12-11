@@ -94,25 +94,11 @@ public sealed partial class SyncEngine : IAsyncDisposable
         _transpilers[ProviderType.Canonical].MergeInbound(slug, markdown, null);
 
     /// <summary>
-    /// When on, provider copies of personal skills carry the continuous-learning note (<see cref="LearningFooter"/>) and the
-    /// bootstrap skill explains when to offer a skill improvement. Set from desktop preferences; call SynchronizeAllAsync after changing it.
+    /// What a provider destination receives: the transpiled skill. Copies written by SkillHub 1.x may still carry the
+    /// removed continuous-learning note; the startup resync rewrites them and inbound edits strip it (<see cref="LearningFooter"/>).
     /// </summary>
-    public bool ContinuousLearning { get; set; } = true;
-
-    private static readonly HashSet<ProviderType> SkillFolderProviders =
-        [ProviderType.Claude, ProviderType.Gemini, ProviderType.Codex, ProviderType.Copilot, ProviderType.Windsurf];
-
-    /// <summary>
-    /// What a provider destination receives: the transpiled skill, plus the learning note for skills the user wrote.
-    /// Imported community skills never get the note: their text belongs upstream, and local edits would make the update
-    /// inbox's upstream and local fingerprints diverge. A resync rewrites copies that still carry an old note.
-    /// </summary>
-    private string Outbound(ProviderType provider, CanonicalSkillModel model, string? directory)
-    {
-        var markdown = _transpilers[provider].TranspileOutbound(model, directory);
-        return ContinuousLearning && SkillFolderProviders.Contains(provider) && IsUserAuthored(model)
-            ? LearningFooter.Append(markdown, model.Name) : markdown;
-    }
+    private string Outbound(ProviderType provider, CanonicalSkillModel model, string? directory) =>
+        _transpilers[provider].TranspileOutbound(model, directory);
 
     /// <summary>A personal skill written by the user (or created for them over MCP), not an imported vendor skill.</summary>
     public static bool IsUserAuthored(CanonicalSkillModel model) =>
@@ -362,7 +348,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
                 throw new SkillConflictException(
                     $"Conflict: skill '{slug}' was changed by someone else since you read it (expected_hash '{expectedHash.Trim()}', " +
                     $"current content_hash '{ContentHasher.ComputeContentHash(current)}'). Nothing was written. Call get_skill " +
-                    "again, merge your changes into the current content, then retry update_skill with the new content_hash.");
+                    "again, merge your changes into the current content, then retry save_skill with the new content_hash as expected_hash.");
             }
 
             patch(current);

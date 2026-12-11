@@ -117,7 +117,7 @@ export async function showBudget(app) {
         h('details', {}, h('summary', {}, 'Skills'), list));
     }));
     body.replaceChildren(state, h('h3', {}, 'By source'), packs, bulk, byTag || '',
-      h('p', { class: 'muted' }, 'Project-only skills are written into a project only when you tick them in the Projects tab, or ask your assistant to use them in a repository (set_project_skills).'));
+      h('p', { class: 'muted' }, 'Project-only skills are written into a project only when you tick them in the Projects tab, or ask your assistant to use them in a repository (configure_project).'));
   };
   async function load() {
     try {

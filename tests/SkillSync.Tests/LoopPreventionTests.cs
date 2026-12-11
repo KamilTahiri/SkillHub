@@ -190,17 +190,17 @@ public sealed class LoopPreventionTests : IDisposable
         // 2. tools/list
         var listToolsResp = await rpc.ProcessMessageAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""");
         Assert.NotNull(listToolsResp);
-        Assert.Contains("create_skill", listToolsResp);
-        Assert.Contains("update_skill", listToolsResp);
+        Assert.Contains("save_skill", listToolsResp);
+        Assert.DoesNotContain("update_skill", listToolsResp);
 
-        // 3. tools/call -> create_skill
+        // 3. tools/call -> save_skill (create)
         var createReq = """
         {
           "jsonrpc": "2.0",
           "id": 3,
           "method": "tools/call",
           "params": {
-            "name": "create_skill",
+            "name": "save_skill",
             "arguments": {
               "name": "sql-query-optimizer",
               "title": "SQL Query Optimizer",
@@ -317,7 +317,7 @@ public sealed class LoopPreventionTests : IDisposable
         Assert.Equal(1, deletedCount);
         Assert.DoesNotContain("analytics", engine.GetSkill("artifact-template-kpi-tracker")!.Tags);
 
-        // Test new MCP tools: manage_skill_tags, toggle_skill_provider, get_sync_status
+        // MCP tools: manage_tags, set_skill_delivery, audit
         var rpc = new McpJsonRpcHandler(engine, discovery: discovery);
         var tagResp = await rpc.ProcessMessageAsync("""
         {
@@ -325,11 +325,11 @@ public sealed class LoopPreventionTests : IDisposable
           "id": 10,
           "method": "tools/call",
           "params": {
-            "name": "manage_skill_tags",
+            "name": "manage_tags",
             "arguments": {
               "action": "add",
-              "skill_name": "artifact-template-kpi-tracker",
-              "tag": "reporting"
+              "skills": ["artifact-template-kpi-tracker"],
+              "tags": ["reporting"]
             }
           }
         }
@@ -344,11 +344,10 @@ public sealed class LoopPreventionTests : IDisposable
           "id": 11,
           "method": "tools/call",
           "params": {
-            "name": "toggle_skill_provider",
+            "name": "set_skill_delivery",
             "arguments": {
-              "name": "artifact-template-kpi-tracker",
-              "provider": "cursor",
-              "enabled": false
+              "names": ["artifact-template-kpi-tracker"],
+              "providers": { "cursor": false }
             }
           }
         }
@@ -363,7 +362,7 @@ public sealed class LoopPreventionTests : IDisposable
           "id": 12,
           "method": "tools/call",
           "params": {
-            "name": "get_sync_status",
+            "name": "audit",
             "arguments": {}
           }
         }

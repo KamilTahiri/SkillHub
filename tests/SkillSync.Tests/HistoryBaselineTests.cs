@@ -46,24 +46,6 @@ public sealed class HistoryBaselineTests : IDisposable
         Assert.Contains("Original body.", restored.InstructionsMarkdown);
     }
 
-    [Fact]
-    public async Task ProposalAppliedToASkillWithoutHistoryKeepsItsBaseline()
-    {
-        var discovery = new ProviderDiscoveryService(_root);
-        await using var engine = new SyncEngine(discovery);
-        await engine.CreateSkillAsync(new CanonicalSkillModel { Name = "runtime", Title = "Runtime", Description = "Runs things", InstructionsMarkdown = "Step one." }, "test");
-        Directory.Delete(Path.Combine(discovery.SkillHubRoot, "history", "runtime"), recursive: true);
-
-        var proposals = new SkillProposalService(engine);
-        var proposal = await proposals.ProposeAsync("runtime", "Add step two", "Step one.\nStep two.", null, null, null, "test");
-        await proposals.ApplyAsync(proposal.Id);
-
-        var revisions = engine.ListRevisions("runtime");
-        Assert.Equal(2, revisions.Count);
-        Assert.Contains("Step one.", engine.GetRevision("runtime", revisions[1].Id)!.Markdown);
-        Assert.DoesNotContain("Step two.", engine.GetRevision("runtime", revisions[1].Id)!.Markdown);
-    }
-
     public void Dispose()
     {
         if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);

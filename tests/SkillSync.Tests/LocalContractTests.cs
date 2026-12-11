@@ -48,7 +48,6 @@ public sealed class LocalContractTests : IAsyncLifetime
         builder.Services.AddSingleton<MultiRootFileWatcher>();
         builder.Services.AddSingleton<WorkspaceService>();
         builder.Services.AddSingleton<SkillPackService>();
-        builder.Services.AddSingleton<SkillProposalService>();
         builder.Services.AddSingleton<SkillAppearanceService>();
         builder.Services.AddSingleton(new UpdateService(new HttpClient(), new ProcessCommandRunner(), _home, Path.Combine(_home, "update-cache")));
         _app = builder.Build();
@@ -77,9 +76,9 @@ public sealed class LocalContractTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
 
         var reply = await _rpc.ProcessMessageAsync("""
-            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_skill","arguments":{
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"save_skill","arguments":{
               "name":"unsafe-mcp","description":"Path traversal fixture","instructions_markdown":"fixture",
-              "supporting_files":[{"relative_path":"scripts/../../sentinel.txt","content":"must not be written"}]
+              "files":{"scripts/../../sentinel.txt":"must not be written"}
             }}}
             """);
         using var result = JsonDocument.Parse(reply!);
@@ -180,11 +179,11 @@ public sealed class LocalContractTests : IAsyncLifetime
         using var create = await SendDesktopAsync("/api/v1/tags", new { tag = "C# Review" });
         Assert.Equal(HttpStatusCode.OK, create.StatusCode);
         using var tags = JsonDocument.Parse((await _rpc.ProcessMessageAsync("""
-            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"manage_skill_tags","arguments":{"action":"list"}}}
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_tags","arguments":{}}}
             """))!);
         var tag = tags.RootElement.GetProperty("result").GetProperty("structuredContent").GetProperty("tags")[0];
         Assert.Equal("csharp-review", tag.GetProperty("tag").GetString());
-        Assert.Equal(0, tag.GetProperty("skill_count").GetInt32());
+        Assert.Equal(0, tag.GetProperty("count").GetInt32());
 
         using var rename = await SendDesktopAsync("/api/v1/tags/rename", new { old_tag = "C# Review", new_tag = "Editorial QA" });
         using var changed = JsonDocument.Parse(await rename.Content.ReadAsStringAsync());
@@ -228,7 +227,7 @@ public sealed class LocalContractTests : IAsyncLifetime
     public async Task StreamableMcp_RequiresInitializationAndValidatesToolSchema()
     {
         const string tools = """
-            {"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"get_sync_status","arguments":{}}}
+            {"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"list_tags","arguments":{}}}
             """;
         using var unsessioned = await SendMcpAsync(HttpMethod.Post, tools);
         Assert.Equal(HttpStatusCode.BadRequest, unsessioned.StatusCode);
@@ -245,7 +244,7 @@ public sealed class LocalContractTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Accepted, initialized.StatusCode);
 
         using var invalid = await SendMcpAsync(HttpMethod.Post, """
-            {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"toggle_skill_provider","arguments":{"name":"probe","provider":"2","enabled":true}}}
+            {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"set_skill_delivery","arguments":{"names":["probe"],"providers":{"claude":"yes"}}}}
             """, session);
         Assert.Contains("-32602", await invalid.Content.ReadAsStringAsync());
         using var valid = await SendMcpAsync(HttpMethod.Post, tools, session);

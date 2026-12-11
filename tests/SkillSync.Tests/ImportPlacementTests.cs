@@ -1,3 +1,7 @@
+using System.Formats.Tar;
+using System.IO.Compression;
+using System.Net;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SkillSync.Daemon.Core.Engine;
@@ -8,7 +12,7 @@ using Xunit;
 
 namespace SkillSync.Tests;
 
-/// <summary>1.9.2: imports take scope, projects and tags in one call, projects imply Project-only, and the rules taught to AI clients.</summary>
+/// <summary>import_skill takes scope, projects and tags in one call, projects imply Project-only, and the rules taught to AI clients.</summary>
 public sealed class ImportPlacementTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "skillhub-importplace-" + Guid.NewGuid().ToString("N"));
@@ -38,6 +42,34 @@ public sealed class ImportPlacementTests : IDisposable
         Build HUDs with ScreenGui.
         """;
 
+    private const string Sha = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+    private const string Source = "acme/skills/roblox-hud";
+
+    /// <summary>A public GitHub repository acme/skills holding one script-free skill.</summary>
+    private sealed class FakeGitHub : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var uri = request.RequestUri!;
+            var path = Uri.UnescapeDataString(uri.AbsolutePath);
+            HttpResponseMessage Ok(HttpContent content) => new(HttpStatusCode.OK) { Content = content };
+            if (path == "/repos/acme/skills") return Task.FromResult(Ok(new StringContent("""{"stargazers_count":12}""")));
+            if (path.StartsWith("/repos/acme/skills/commits/", StringComparison.Ordinal))
+                return Task.FromResult(Ok(new StringContent(JsonSerializer.Serialize(new { sha = Sha }))));
+            if (uri.Host == "raw.githubusercontent.com" && path == $"/acme/skills/{Sha}/roblox-hud/SKILL.md")
+                return Task.FromResult(Ok(new StringContent(Markdown)));
+            if (uri.Host == "codeload.github.com" && path == $"/acme/skills/tar.gz/{Sha}")
+            {
+                using var output = new MemoryStream();
+                using (var gzip = new GZipStream(output, CompressionLevel.Fastest, leaveOpen: true))
+                using (var tar = new TarWriter(gzip, TarEntryFormat.Pax))
+                    tar.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, $"skills-{Sha}/roblox-hud/SKILL.md") { DataStream = new MemoryStream(Encoding.UTF8.GetBytes(Markdown)) });
+                return Task.FromResult(Ok(new ByteArrayContent(output.ToArray())));
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        }
+    }
+
     private async Task<(SyncEngine Engine, McpJsonRpcHandler Rpc)> SetupAsync()
     {
         var engine = new SyncEngine(new ProviderDiscoveryService(_root));
@@ -45,7 +77,7 @@ public sealed class ImportPlacementTests : IDisposable
         {
             Name = "roblox-ui", Title = "Roblox UI", Description = "Use for Roblox UI.", InstructionsMarkdown = "Body.", Tags = ["roblox"]
         }, "test");
-        var rpc = new McpJsonRpcHandler(engine, null, engine.Discovery);
+        var rpc = new McpJsonRpcHandler(engine, new SkillImporterService(engine, new HttpClient(new FakeGitHub())), engine.Discovery);
         await rpc.ProcessMessageAsync("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}""");
         return (engine, rpc);
     }
@@ -59,12 +91,6 @@ public sealed class ImportPlacementTests : IDisposable
         return expectError ? JsonValue.Create(text)! : JsonNode.Parse(text)!;
     }
 
-    private static async Task<(string PlanId, string Revision)> Prepare(McpJsonRpcHandler rpc)
-    {
-        var plan = await Call(rpc, "prepare_skill_import", new { raw_markdown = Markdown, file_name = "SKILL.md" });
-        return (plan["plan_id"]!.GetValue<string>(), plan["revision"]!.GetValue<string>());
-    }
-
     private static string[] Strings(JsonNode? node) => node!.AsArray().Select(item => item!.GetValue<string>()).OrderBy(x => x, StringComparer.Ordinal).ToArray();
 
     private string GlobalCopy(string slug) => Path.Combine(_root, ".gemini", "skills", slug, "SKILL.md");
@@ -76,12 +102,11 @@ public sealed class ImportPlacementTests : IDisposable
         await using var _ = engine;
         var game = Path.Combine(_projects, "obby");
         Directory.CreateDirectory(game);
-        await Call(rpc, "create_project", new { path = game, name = "Obby Game" });
+        await Call(rpc, "configure_project", new { path = game, name = "Obby Game" });
 
-        var (planId, revision) = await Prepare(rpc);
-        var result = await Call(rpc, "apply_skill_import", new
+        var result = await Call(rpc, "import_skill", new
         {
-            plan_id = planId, revision, providers = new[] { "claude", "gemini" }, projects = new[] { "obby game" }, tags = new[] { "roblox", "UI" }
+            source = Source, providers = new[] { "claude", "gemini" }, projects = new[] { "obby game" }, tags = new[] { "roblox", "UI" }
         });
 
         Assert.Equal("project", result["scope"]!.GetValue<string>());
@@ -92,6 +117,7 @@ public sealed class ImportPlacementTests : IDisposable
         Assert.NotNull(result["global_budget"]!["state"]);
         Assert.False(result["global_budget"]!["near_or_over_threshold"]!.GetValue<bool>());
         Assert.Null(result["untagged"]);
+        Assert.Empty(result["synced_to"]!.AsArray());
 
         var saved = engine.GetSkill("roblox-hud")!;
         Assert.Equal(CanonicalSkillModel.ScopeProject, saved.Scope);
@@ -103,14 +129,14 @@ public sealed class ImportPlacementTests : IDisposable
     }
 
     [Fact]
-    public async Task CallsWithoutPlacementStayGlobalAsBefore()
+    public async Task CallsWithoutPlacementStayGlobal()
     {
         var (engine, rpc) = await SetupAsync();
         await using var _ = engine;
-        var (planId, revision) = await Prepare(rpc);
-        var result = await Call(rpc, "apply_skill_import", new { plan_id = planId, revision, providers = new[] { "gemini" } });
+        var result = await Call(rpc, "import_skill", new { repo = "acme/skills", path = "roblox-hud/SKILL.md", revision = Sha, providers = new[] { "gemini" } });
 
-        Assert.Equal("roblox-hud", result["name"]!.GetValue<string>());
+        Assert.Equal("roblox-hud", result["skills"]![0]!["name"]!.GetValue<string>());
+        Assert.Equal(Sha, result["revision"]!.GetValue<string>());
         Assert.Equal("global", result["scope"]!.GetValue<string>());
         Assert.Equal("default", result["scope_source"]!.GetValue<string>());
         Assert.Empty(result["attached_projects"]!.AsArray());
@@ -135,19 +161,18 @@ public sealed class ImportPlacementTests : IDisposable
         var fresh = Path.Combine(_projects, "fresh");
         Directory.CreateDirectory(registered);
         Directory.CreateDirectory(fresh);
-        var created = await Call(rpc, "create_project", new { path = registered });
+        var created = await Call(rpc, "configure_project", new { path = registered });
         var id = created["project"]!["id"]!.GetValue<string>();
 
-        var (planId, revision) = await Prepare(rpc);
-        var result = await Call(rpc, "apply_skill_import", new { plan_id = planId, revision, scope = "global", projects = new[] { id, fresh } });
+        var result = await Call(rpc, "import_skill", new { source = Source, scope = "global", projects = new[] { id, fresh }, providers = Array.Empty<string>() });
 
         Assert.Equal("global", result["scope"]!.GetValue<string>());
         Assert.Equal("argument", result["scope_source"]!.GetValue<string>());
         Assert.Equal(2, result["attached_projects"]!.AsArray().Count);
         // Global but synced to no tool (no providers chosen): the projects still need their own copies.
         Assert.Contains("own copies", result["placement_note"]!.GetValue<string>());
-        // An unregistered folder given by path is registered on attach, like set_project_skills.
-        var listed = (await Call(rpc, "list_projects", new { }))["projects"]!.AsArray().Select(project => project!["path"]!.GetValue<string>());
+        // An unregistered folder given by path is registered on attach, like configure_project.
+        var listed = (await Call(rpc, "inspect_projects", new { }))["projects"]!.AsArray().Select(project => project!["path"]!.GetValue<string>());
         Assert.Contains(listed, path => string.Equals(path, fresh, StringComparison.OrdinalIgnoreCase));
         Assert.True(File.Exists(Path.Combine(fresh, ".claude", "skills", "roblox-hud", "SKILL.md")));
     }
@@ -159,78 +184,53 @@ public sealed class ImportPlacementTests : IDisposable
         await using var _ = engine;
         var game = Path.Combine(_projects, "game");
         Directory.CreateDirectory(game);
-        var (planId, revision) = await Prepare(rpc);
 
-        var unknown = await Call(rpc, "apply_skill_import", new { plan_id = planId, revision, projects = new[] { "no-such-project" } }, expectError: true);
-        Assert.Contains("list_projects", unknown.GetValue<string>());
-        var off = await Call(rpc, "apply_skill_import", new { plan_id = planId, revision, scope = "off", projects = new[] { game } }, expectError: true);
+        var unknown = await Call(rpc, "import_skill", new { source = Source, projects = new[] { "no-such-project" } }, expectError: true);
+        Assert.Contains("inspect_projects", unknown.GetValue<string>());
+        var off = await Call(rpc, "import_skill", new { source = Source, scope = "off", projects = new[] { game } }, expectError: true);
         Assert.Contains("off", off.GetValue<string>());
-        var relative = await Call(rpc, "apply_skill_import", new { plan_id = planId, revision, projects = new[] { "C:game" } }, expectError: true);
-        Assert.Contains("list_projects", relative.GetValue<string>());
-        var offFirst = await Call(rpc, "apply_skill_import", new { plan_id = planId, revision, scope = "off", projects = new[] { "no-such-project" } }, expectError: true);
+        var relative = await Call(rpc, "import_skill", new { source = Source, projects = new[] { "C:game" } }, expectError: true);
+        Assert.Contains("inspect_projects", relative.GetValue<string>());
+        var offFirst = await Call(rpc, "import_skill", new { source = Source, scope = "off", projects = new[] { "no-such-project" } }, expectError: true);
         Assert.Contains("'off'", offFirst.GetValue<string>());
-        await Call(rpc, "apply_skill_import", new { plan_id = planId, revision, tags = new[] { "skillhub" } }, expectError: true);
-        await Call(rpc, "apply_skill_import", new { plan_id = planId, revision, scope = "everywhere" }, expectError: true);
+        await Call(rpc, "import_skill", new { source = Source, tags = new[] { "skillhub" } }, expectError: true);
+        await Call(rpc, "import_skill", new { source = Source, scope = "everywhere" }, expectError: true);
+        await Call(rpc, "import_skill", new { repo = "acme/skills" }, expectError: true);
         Assert.Null(engine.GetSkill("roblox-hud"));
 
-        // The community import checks placement before it downloads anything.
-        var community = await Call(rpc, "import_community_skill", new { source = "acme/skills/roblox-hud", projects = new[] { "no-such-project" } }, expectError: true);
-        Assert.Contains("list_projects", community.GetValue<string>());
-
-        // The reviewed plan is still usable after a rejected placement.
-        var ok = await Call(rpc, "apply_skill_import", new { plan_id = planId, revision, scope = "project" });
+        // A valid call after the rejected ones imports normally.
+        var ok = await Call(rpc, "import_skill", new { source = Source, scope = "project" });
         Assert.Equal("project", ok["scope"]!.GetValue<string>());
-        Assert.Contains("set_project_skills", ok["placement_note"]!.GetValue<string>());
+        Assert.Contains("configure_project", ok["placement_note"]!.GetValue<string>());
     }
 
     [Fact]
-    public void ImportSchemasTeachOneCallPlacementWithoutAsking()
+    public void ImportSchemaIsOneToolWithPlacement()
     {
         var tools = McpToolDefinitions.GetToolsJsonArray();
-        JsonNode Tool(string name) => tools.Single(tool => tool!["name"]!.GetValue<string>() == name)!;
-        foreach (var name in new[] { "apply_skill_import", "import_community_skill" })
-        {
-            var tool = Tool(name);
-            var properties = tool["inputSchema"]!["properties"]!;
-            Assert.Equal(["global", "off", "project"], Strings(properties["scope"]!["enum"]));
-            Assert.Equal("array", properties["projects"]!["type"]!.GetValue<string>());
-            Assert.Equal("array", properties["tags"]!["type"]!.GetValue<string>());
-            Assert.Contains("list_projects", properties["projects"]!["description"]!.GetValue<string>());
-            Assert.DoesNotContain("offer the user", tool["description"]!.GetValue<string>(), StringComparison.OrdinalIgnoreCase);
-            Assert.DoesNotContain("offer in one short sentence", tool["description"]!.GetValue<string>());
-        }
-        var community = Tool("import_community_skill")["description"]!.GetValue<string>();
-        Assert.Contains("without asking", community);
-        Assert.Contains("list_tags", community);
-        Assert.Contains("Ask the user first only when", community);
-        Assert.Contains("ask the user only before inventing a new tag", Tool("list_tags")["description"]!.GetValue<string>());
+        var tool = tools.Single(tool => tool!["name"]!.GetValue<string>() == "import_skill")!;
+        var properties = tool["inputSchema"]!["properties"]!;
+        Assert.Equal(["global", "off", "project"], Strings(properties["scope"]!["enum"]));
+        Assert.Equal("array", properties["projects"]!["type"]!.GetValue<string>());
+        Assert.Equal("array", properties["tags"]!["type"]!.GetValue<string>());
+        Assert.NotNull(properties["revision"]);
+        Assert.Contains("Project-only", tool["description"]!.GetValue<string>());
+        Assert.Contains("revision", tool["description"]!.GetValue<string>());
+        Assert.DoesNotContain(tools, item => item!["name"]!.GetValue<string>() is "prepare_skill_import" or "apply_skill_import" or "import_community_skill");
     }
 
     [Fact]
-    public async Task InstructionsAndBootstrapReplaceOfferToTagWithAutonomousPlacement()
+    public void BootstrapTeachesAutonomousPlacement()
     {
-        await using var engine = new SyncEngine(new ProviderDiscoveryService(_root));
-        var rpc = new McpJsonRpcHandler(engine, null, engine.Discovery);
-        var init = JsonNode.Parse((await rpc.ProcessMessageAsync("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"""))!)!;
-        var instructions = init["result"]!["instructions"]!.GetValue<string>();
-        Assert.Contains("take scope, projects and tags", instructions);
-        Assert.Contains("Do this without asking", instructions);
-        Assert.Contains("Ask the user first only when", instructions);
-        Assert.Contains("before importing as Global", instructions);
-        Assert.DoesNotContain("after importing untagged skills, offer", instructions);
-        Assert.DoesNotContain("After importing a domain-specific pack", instructions);
-
-        var bootstrap = BootstrapManager.CreateBootstrapSkillModel(continuousLearning: false);
+        var bootstrap = BootstrapManager.CreateBootstrapSkillModel();
         var text = bootstrap.InstructionsMarkdown;
-        Assert.Equal("1.11.0", bootstrap.Version);
-        Assert.Contains("11. **IMPORTS: PLACE THEM IN ONE CALL", text);
-        Assert.Contains("`list_projects`", text);
-        Assert.Contains("Do not ask first", text);
-        Assert.Contains("**Ask the user first only when:**", text);
-        Assert.Contains("imported as **Global**", text);
-        Assert.Contains("`near_or_over_threshold`", text);
-        Assert.DoesNotContain("Tag only after a yes", text);
-        Assert.DoesNotContain("offer in one short sentence to tag", text);
-        Assert.DoesNotContain("**After importing a domain-specific pack**", text);
+        Assert.Equal("2.0.0", bootstrap.Version);
+        Assert.Contains("`inspect_projects`", text);
+        Assert.Contains("`list_tags`", text);
+        Assert.Contains("Do this without asking", text);
+        Assert.Contains("Ask first only when", text);
+        Assert.Contains("Global import", text);
+        Assert.Contains("`global_budget`", text);
+        Assert.Contains("`confirm_scripts: true`", text);
     }
 }

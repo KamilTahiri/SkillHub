@@ -45,8 +45,8 @@ public sealed class ReleaseTenTests : IDisposable
         using var workspaces = new WorkspaceService(engine, engine.Discovery);
         var rpc = new McpJsonRpcHandler(engine, null, engine.Discovery, workspaces);
         await rpc.ProcessMessageAsync("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}""");
-        await Call(rpc, "create_project", new { path = umbrella, skills = new[] { "roblox-ui", "game-design" }, umbrella = true });
-        var child = await Call(rpc, "create_project", new { path = vampire, skills = new[] { "vampire-lore", "game-design" } });
+        await Call(rpc, "configure_project", new { path = umbrella, skills = new[] { "roblox-ui", "game-design" }, umbrella = true });
+        var child = await Call(rpc, "configure_project", new { path = vampire, skills = new[] { "vampire-lore", "game-design" } });
         Assert.True(child["project"]!["issues"]!.AsArray().Count == 0, child["project"]!["issues"]!.ToJsonString());
         Assert.Equal("umbrella", child["project"]!["shared_with"]![0]!["relation"]!.GetValue<string>());
 
@@ -71,17 +71,17 @@ public sealed class ReleaseTenTests : IDisposable
         Assert.Contains("[umbrella Videogames]", cleaned);
 
         // Removing the shared skill from the child keeps the umbrella's copy.
-        await Call(rpc, "set_project_skills", new { path = vampire, skills = new[] { "game-design" }, mode = "remove" });
+        await Call(rpc, "configure_project", new { path = vampire, skills = new[] { "game-design" }, mode = "remove" });
         Assert.True(File.Exists(Skill(vampire, "game-design")));
         Assert.Empty(workspaces.FindByPath(vampire)!.Issues);
         // Removing a skill from the umbrella keeps the child's own skills.
-        await Call(rpc, "set_project_skills", new { path = umbrella, skills = new[] { "roblox-ui" }, mode = "remove" });
+        await Call(rpc, "configure_project", new { path = umbrella, skills = new[] { "roblox-ui" }, mode = "remove" });
         Assert.False(File.Exists(Skill(vampire, "roblox-ui")));
         Assert.False(File.Exists(Skill(other, "roblox-ui")));
         Assert.True(File.Exists(Skill(vampire, "vampire-lore")));
         // The child takes game-design back while the umbrella still delivers it, then the umbrella drops it: the child keeps it.
-        await Call(rpc, "set_project_skills", new { path = vampire, skills = new[] { "game-design" } });
-        await Call(rpc, "set_project_skills", new { path = umbrella, skills = new[] { "game-design" }, mode = "remove" });
+        await Call(rpc, "configure_project", new { path = vampire, skills = new[] { "game-design" } });
+        await Call(rpc, "configure_project", new { path = umbrella, skills = new[] { "game-design" }, mode = "remove" });
         Assert.True(File.Exists(Skill(vampire, "game-design")));
         Assert.False(File.Exists(Skill(other, "game-design")));
         Assert.Empty(workspaces.Get(umbrellaRecord.Id).Issues);
@@ -93,7 +93,7 @@ public sealed class ReleaseTenTests : IDisposable
 
         // An edit made in the project is still protected.
         File.WriteAllText(Skill(vampire, "vampire-lore"), "edited by hand");
-        await Call(rpc, "set_project_skills", new { path = vampire, skills = new[] { "vampire-lore" }, mode = "remove" });
+        await Call(rpc, "configure_project", new { path = vampire, skills = new[] { "vampire-lore" }, mode = "remove" });
         Assert.Equal("edited by hand", File.ReadAllText(Skill(vampire, "vampire-lore")));
     }
 
@@ -108,10 +108,10 @@ public sealed class ReleaseTenTests : IDisposable
         using var workspaces = new WorkspaceService(engine, engine.Discovery);
         var rpc = new McpJsonRpcHandler(engine, null, engine.Discovery, workspaces);
         await rpc.ProcessMessageAsync("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}""");
-        await Call(rpc, "create_project", new { path = vampire, skills = new[] { "vampire-lore" } });
+        await Call(rpc, "configure_project", new { path = vampire, skills = new[] { "vampire-lore" } });
 
         // Started in a parent folder: the project below is listed with its skills.
-        var parent = await Call(rpc, "inspect_project_skills", new { path = umbrella });
+        var parent = await Call(rpc, "inspect_projects", new { path = umbrella });
         Assert.Empty(parent["projects"]!.AsArray());
         var below = Assert.Single(parent["projects_below"]!.AsArray())!;
         Assert.Equal("VampireAmongUs", below["name"]!.GetValue<string>());
@@ -121,20 +121,18 @@ public sealed class ReleaseTenTests : IDisposable
         // Started somewhere unrelated: the project can be named instead of a path.
         foreach (var arguments in new object[] { new { project = "vampireamongus" }, new { path = "VampireAmongUs" } })
         {
-            var named = await Call(rpc, "inspect_project_skills", arguments);
+            var named = await Call(rpc, "inspect_projects", arguments);
             Assert.Equal(vampire, named["path"]!.GetValue<string>());
             Assert.Equal("vampire-lore", named["skills"]![0]!["slug"]!.GetValue<string>());
         }
         // The user folder itself is fine to inspect and gets no umbrella hints.
-        var home = await Call(rpc, "inspect_project_skills", new { path = _root });
+        var home = await Call(rpc, "inspect_projects", new { path = _root });
         Assert.Null(home["umbrella"]);
 
-        var listed = await Call(rpc, "list_projects", new { path = umbrella });
-        Assert.Equal("inside", listed["projects"]![0]!["relation"]!.GetValue<string>());
-        listed = await Call(rpc, "list_projects", new { path = Path.Combine(vampire, "src") });
-        Assert.Equal("contains", listed["projects"]![0]!["relation"]!.GetValue<string>());
+        var listed = await Call(rpc, "inspect_projects", new { });
+        Assert.Equal("VampireAmongUs", listed["projects"]![0]!["name"]!.GetValue<string>());
 
-        var bootstrap = BootstrapManager.CreateBootstrapSkillModel(continuousLearning: true);
+        var bootstrap = BootstrapManager.CreateBootstrapSkillModel();
         Assert.Contains("Working outside a project folder", bootstrap.InstructionsMarkdown);
     }
 

@@ -141,24 +141,24 @@ public sealed class ReleaseElevenTests : IDisposable
         var rpc = new McpJsonRpcHandler(engine);
         var init = JsonNode.Parse((await rpc.ProcessMessageAsync("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"""))!)!;
         var instructions = init["result"]!["instructions"]!.GetValue<string>();
-        Assert.Contains("'Run a library audit' means lint_library", instructions);
-        Assert.Contains("'test triggers for X' means test_skill_trigger", instructions);
+        Assert.Contains("00-skillhub-bootstrap", instructions);
 
         var result = await Call(rpc, "test_skill_trigger", new { prompt = "commit and push the release" });
         var top = result["candidates"]![0]!;
         Assert.Equal("git-flow", top["name"]!.GetValue<string>());
         Assert.Equal("likely", top["verdict"]!.GetValue<string>());
         Assert.Contains("push", top["matched_terms"]!.AsArray().Select(term => term!.GetValue<string>()));
-        // The plural spelling an agent may guess works too, without a second tool definition.
-        var plural = await Call(rpc, "test_skill_triggers", new { prompt = "make a roblox hud", include_project_only = true });
-        Assert.Equal("roblox-ui", plural["candidates"]![0]!["name"]!.GetValue<string>());
+        var projectOnly = await Call(rpc, "test_skill_trigger", new { prompt = "make a roblox hud", include_project_only = true });
+        Assert.Equal("roblox-ui", projectOnly["candidates"]![0]!["name"]!.GetValue<string>());
+        // 2.0 has no aliases: the plural spelling is neither listed nor accepted.
+        Assert.Contains("Unknown tool", await rpc.ProcessMessageAsync("""{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"test_skill_triggers","arguments":{"prompt":"x"}}}"""));
         var tools = JsonNode.Parse((await rpc.ProcessMessageAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}"""))!)!["result"]!["tools"]!.AsArray();
         Assert.DoesNotContain(tools, tool => tool!["name"]!.GetValue<string>() == "test_skill_triggers");
 
         var bootstrap = BootstrapManager.CreateBootstrapSkillModel();
         Assert.Contains("skillhub", bootstrap.Tags);
-        Assert.Contains("library audit", bootstrap.WhenToUse);
-        Assert.Contains("call `test_skill_trigger` with X as `prompt`", bootstrap.InstructionsMarkdown);
+        Assert.Contains("library audits", bootstrap.Description);
+        Assert.Contains("`test_skill_trigger` with X", bootstrap.InstructionsMarkdown);
     }
 
     [Fact]

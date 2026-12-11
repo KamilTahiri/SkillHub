@@ -15,11 +15,10 @@ public sealed partial class McpJsonRpcHandler
         var query = args["query"]?.GetValue<string>();
         var tag = args["tag"]?.GetValue<string>();
         var category = args["category"]?.GetValue<string>();
-        var includeDisabled = args["include_disabled"]?.GetValue<bool>() ?? true;
 
         var scope = args["scope"]?.GetValue<string>() is { Length: > 0 } requested ? CanonicalSkillModel.NormalizeScope(requested) : null;
         var projectNames = Workspaces.ProjectNamesBySkill();
-        var skills = _syncEngine.ListSkills(query, tag, includeDisabled, category)
+        var skills = _syncEngine.ListSkills(query, tag, true, category)
             .Where(s => scope is null || !s.IsCatalogOnly && s.Scope == scope)
             .Select(s => new
             {
@@ -59,7 +58,7 @@ public sealed partial class McpJsonRpcHandler
     {
         var name = args["name"]?.GetValue<string>()
             ?? throw new ArgumentException("Parameter 'name' is required.");
-        var includeFiles = args["include_supporting_files"]?.GetValue<bool>() ?? false;
+        var includeFiles = args["include_files"]?.GetValue<bool>() ?? false;
 
         var skill = _syncEngine.GetSkill(name)
             ?? throw new KeyNotFoundException($"Skill '{name}' was not found in SkillHub.");
@@ -92,20 +91,73 @@ public sealed partial class McpJsonRpcHandler
         return JsonSerializer.Serialize(response, IndentedJson);
     }
 
-    private async Task<string> ExecuteCreateSkillAsync(JsonObject args, CancellationToken ct)
-    {
-        var rawName = args["name"]?.GetValue<string>()
-            ?? throw new ArgumentException("Parameter 'name' is required.");
-        var slug = rawName;
-        if (string.IsNullOrEmpty(slug))
-        {
-            throw new ArgumentException($"Invalid skill slug '{rawName}'.");
-        }
+    private static readonly System.Text.RegularExpressions.Regex CompanionPath =
+        new(@"\A(scripts|resources|references|examples)/[a-zA-Z0-9._/-]+\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
-        var description = args["description"]?.GetValue<string>()
-            ?? throw new ArgumentException("Parameter 'description' is required.");
-        var instructions = args["instructions_markdown"]?.GetValue<string>()
-            ?? throw new ArgumentException("Parameter 'instructions_markdown' is required.");
+    /// <summary>The <c>files</c> map of save_skill: companion path to text, or to null to delete the file.</summary>
+    private static List<(string Path, string? Content)> ReadFileEdits(JsonObject args)
+    {
+        var edits = new List<(string, string?)>();
+        if (args["files"] is not JsonObject files) return edits;
+        foreach (var (key, value) in files)
+        {
+            if (!CompanionPath.IsMatch(key))
+                throw new ArgumentException($"files: '{key}' must be a path under scripts/, resources/, references/ or examples/.");
+            string? content = value switch
+            {
+                null => null,
+                JsonValue text when text.TryGetValue<string>(out var body) => body,
+                _ => throw new ArgumentException($"files: '{key}' must map to the file text, or to null to delete it.")
+            };
+            edits.Add((SkillPaths.SupportingPath(key), content));
+        }
+        return edits;
+    }
+
+    private static List<string> ReadTags(JsonNode? node) =>
+        ReadStringList(node).Select(SyncEngine.NormalizeTag).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+    /// <summary>
+    /// Creates a skill, or updates an existing one. An update must carry the content_hash the caller last read
+    /// (expected_hash), so neither a name collision nor a concurrent edit by another agent is ever silently overwritten.
+    /// </summary>
+    private async Task<string> ExecuteSaveSkillAsync(JsonObject args, CancellationToken ct)
+    {
+        var slug = args["name"]?.GetValue<string>() ?? throw new ArgumentException("Parameter 'name' is required.");
+        var expectedHash = args["expected_hash"]?.GetValue<string>();
+        var files = ReadFileEdits(args);
+        var existing = _syncEngine.GetSkill(slug);
+        if (existing is not null && !existing.IsCatalogOnly)
+        {
+            if (string.IsNullOrWhiteSpace(expectedHash))
+                throw new ArgumentException($"Skill '{slug}' already exists. Read it with get_skill and pass its content_hash as expected_hash to update it " +
+                    "(or choose another name for a new skill). Nothing was written.");
+            var saved = await _syncEngine.EditSkillAsync(slug, updated =>
+            {
+                if (args["title"] is { } title) updated.Title = title.GetValue<string>().Trim();
+                if (args["description"] is { } description) updated.Description = description.GetValue<string>().Trim();
+                if (args["when_to_use"] is { } when) updated.WhenToUse = when.GetValue<string>().Trim();
+                if (args["summary_short"] is { } summary) updated.SummaryShort = summary.GetValue<string>().Trim();
+                if (args["instructions_markdown"] is { } body) updated.InstructionsMarkdown = body.GetValue<string>().Trim();
+                if (args["tags"] is { } tags) updated.Tags = ReadTags(tags);
+                if (args["allowed_tools"] is { } tools) updated.Targets.Claude.AllowedTools = ReadStringList(tools);
+                if (args["cursor_globs"] is { } globs) updated.Targets.Cursor.Globs = ReadStringList(globs);
+                if (args["cursor_always_apply"] is { } always) updated.Targets.Cursor.AlwaysApply = always.GetValue<bool>();
+                foreach (var (path, content) in files)
+                {
+                    if (content is null) updated.SupportingFiles.Remove(path);
+                    else updated.SupportingFiles[path] = content;
+                }
+            }, "mcp:save_skill", ct, null, expectedHash).ConfigureAwait(false);
+            return JsonSerializer.Serialize(new
+            {
+                status = "updated",
+                name = saved.Name,
+                revision = saved.Revision,
+                content_hash = ContentHasher.ComputeContentHash(saved),
+                message = $"Skill '{saved.Name}' updated and synced."
+            }, IndentedJson);
+        }
 
         var model = new CanonicalSkillModel
         {
@@ -114,144 +166,110 @@ public sealed partial class McpJsonRpcHandler
             Version = "1.0.0",
             SourceCategory = "user",
             OriginProvider = "My Skill",
-            Description = description.Trim(),
+            Description = (args["description"]?.GetValue<string>()
+                ?? throw new ArgumentException("A new skill needs a description (trigger + pointer).")).Trim(),
             WhenToUse = args["when_to_use"]?.GetValue<string>()?.Trim() ?? string.Empty,
             SummaryShort = args["summary_short"]?.GetValue<string>()?.Trim() ?? string.Empty,
-            InstructionsMarkdown = instructions.Trim(),
-            Tags = ReadStringList(args["tags"]).Select(SyncEngine.NormalizeTag).Distinct(StringComparer.OrdinalIgnoreCase).ToList()
+            InstructionsMarkdown = (args["instructions_markdown"]?.GetValue<string>()
+                ?? throw new ArgumentException("A new skill needs instructions_markdown.")).Trim(),
+            Tags = ReadTags(args["tags"])
         };
-
-        var allowedTools = ReadStringList(args["allowed_tools"]);
-        if (allowedTools.Count > 0)
+        if (ReadStringList(args["allowed_tools"]) is { Count: > 0 } allowed) model.Targets.Claude.AllowedTools = allowed;
+        if (ReadStringList(args["cursor_globs"]) is { Count: > 0 } cursorGlobs) model.Targets.Cursor.Globs = cursorGlobs;
+        if (args["cursor_always_apply"] is { } alwaysApply) model.Targets.Cursor.AlwaysApply = alwaysApply.GetValue<bool>();
+        foreach (var (path, content) in files)
         {
-            model.Targets.Claude.AllowedTools = allowedTools;
+            if (content is not null && !model.SupportingFiles.TryAdd(path, content))
+                throw new ArgumentException($"Duplicate companion file '{path}'.");
         }
 
-        var cursorGlobs = ReadStringList(args["cursor_globs"]);
-        if (cursorGlobs.Count > 0)
-        {
-            model.Targets.Cursor.Globs = cursorGlobs;
-        }
-
-        if (args["cursor_always_apply"] is not null)
-        {
-            model.Targets.Cursor.AlwaysApply = args["cursor_always_apply"]!.GetValue<bool>();
-        }
-
-        if (args["supporting_files"] is JsonArray filesArr)
-        {
-            foreach (var item in filesArr.OfType<JsonObject>())
-            {
-                var relPath = item["relative_path"]?.GetValue<string>();
-                var content = item["content"]?.GetValue<string>();
-                if (!string.IsNullOrWhiteSpace(relPath) && content is not null)
-                {
-                    var path = SkillPaths.SupportingPath(relPath);
-                    if (!model.SupportingFiles.TryAdd(path, content))
-                    {
-                        throw new ArgumentException($"Duplicate supporting file '{path}'.");
-                    }
-                }
-            }
-        }
-
-        var created = await _syncEngine.CreateSkillAsync(model, "mcp:create_skill", ct).ConfigureAwait(false);
+        var created = await _syncEngine.CreateSkillAsync(model, "mcp:save_skill", ct).ConfigureAwait(false);
         return JsonSerializer.Serialize(new
         {
             status = "created",
             name = created.Name,
             revision = created.Revision,
             content_hash = ContentHasher.ComputeContentHash(created),
-            message = $"Skill '{created.Name}' created in canonical store and synced to all enabled AI providers."
+            message = $"Skill '{created.Name}' created and synced to every enabled AI tool."
         }, IndentedJson);
     }
 
-    private async Task<string> ExecuteUpdateSkillAsync(JsonObject args, CancellationToken ct)
+    /// <summary>
+    /// Scope and per-tool delivery for a selection of skills. Enabling a tool for a built-in template activates the
+    /// template first (it stays a template and keeps its catalog link).
+    /// </summary>
+    private async Task<string> ExecuteSetSkillDeliveryAsync(JsonObject args, CancellationToken ct)
     {
-        var rawName = args["name"]?.GetValue<string>()
-            ?? throw new ArgumentException("Parameter 'name' is required.");
-        var slug = rawName;
-
-        var saved = await _syncEngine.EditSkillAsync(slug, updated =>
+        var scope = args["scope"]?.GetValue<string>();
+        var providers = new List<(ProviderType Provider, bool Enabled)>();
+        if (args["providers"] is JsonObject requested)
         {
-            if (args.TryGetPropertyValue("title", out var titleNode) && titleNode is not null)
+            foreach (var (key, value) in requested)
             {
-                updated.Title = titleNode.GetValue<string>().Trim();
+                if (!Enum.TryParse<ProviderType>(key, ignoreCase: true, out var provider) || provider == ProviderType.Canonical)
+                    throw new ArgumentException($"Unknown AI tool '{key}'.");
+                providers.Add((provider, value!.GetValue<bool>()));
             }
+        }
+        if (scope is null && providers.Count == 0) throw new ArgumentException("Give scope and/or providers.");
+        var names = ResolveSkillSelection(args, required: true);
+        var before = ContextBudget.Calculate(_syncEngine.ListLibraryWithContents()).Tokens;
 
-            if (args.TryGetPropertyValue("description", out var descNode) && descNode is not null)
+        var activated = new List<string>();
+        var toolChanges = new List<object>();
+        var skipped = new List<object>();
+        if (providers.Count > 0)
+        {
+            for (var index = 0; index < names.Count; index++)
             {
-                updated.Description = descNode.GetValue<string>().Trim();
-            }
-
-            if (args.TryGetPropertyValue("when_to_use", out var whenNode) && whenNode is not null)
-            {
-                updated.WhenToUse = whenNode.GetValue<string>().Trim();
-            }
-
-            if (args.TryGetPropertyValue("summary_short", out var shortNode) && shortNode is not null)
-            {
-                updated.SummaryShort = shortNode.GetValue<string>().Trim();
-            }
-
-            if (args.TryGetPropertyValue("instructions_markdown", out var bodyNode) && bodyNode is not null)
-            {
-                updated.InstructionsMarkdown = bodyNode.GetValue<string>().Trim();
-            }
-
-            if (args.TryGetPropertyValue("tags", out var tagsNode) && tagsNode is not null)
-            {
-                updated.Tags = ReadStringList(tagsNode).Select(SyncEngine.NormalizeTag).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            }
-
-            if (args.TryGetPropertyValue("allowed_tools", out var toolsNode) && toolsNode is not null)
-            {
-                updated.Targets.Claude.AllowedTools = ReadStringList(toolsNode);
-            }
-
-            if (args.TryGetPropertyValue("cursor_globs", out var globsNode) && globsNode is not null)
-            {
-                var globs = ReadStringList(globsNode);
-                updated.Targets.Cursor.Globs = globs;
-            }
-
-            if (args.TryGetPropertyValue("cursor_always_apply", out var alwaysNode) && alwaysNode is not null)
-            {
-                updated.Targets.Cursor.AlwaysApply = alwaysNode.GetValue<bool>();
-            }
-
-            if (args["upsert_supporting_files"] is JsonArray upsertArr)
-            {
-                foreach (var item in upsertArr.OfType<JsonObject>())
+                var name = names[index];
+                var current = _syncEngine.GetSkill(name);
+                if (current is null || current.IsCatalogOnly)
                 {
-                    var relPath = item["relative_path"]?.GetValue<string>();
-                    var content = item["content"]?.GetValue<string>();
-                    if (!string.IsNullOrWhiteSpace(relPath) && content is not null)
+                    var template = _syncEngine.ListSkills().FirstOrDefault(skill => skill.IsCatalogOnly &&
+                        (string.Equals(skill.CatalogId, name, StringComparison.OrdinalIgnoreCase) || string.Equals(skill.Name, name, StringComparison.OrdinalIgnoreCase)));
+                    if (template is null) { skipped.Add(new { name, reason = "not in your library" }); continue; }
+                    if (!providers.Any(item => item.Enabled)) { skipped.Add(new { name, reason = "a built-in template that is not active" }); continue; }
+                    current = await _syncEngine.MaterializeCatalogSkillAsync(template.CatalogId ?? template.Name, null, true, "mcp:set_skill_delivery", ct)
+                        .ConfigureAwait(false);
+                    activated.Add(current.Name);
+                    names[index] = name = current.Name;
+                }
+                var saved = await _syncEngine.EditSkillAsync(name, model =>
+                {
+                    foreach (var (provider, enabled) in providers) model.SetEnabledFor(provider, enabled);
+                }, "mcp:set_skill_delivery", ct).ConfigureAwait(false);
+                toolChanges.Add(new
+                {
+                    name = saved.Name,
+                    enabled = new
                     {
-                        updated.SupportingFiles[SkillPaths.SupportingPath(relPath)] = content;
+                        claude = saved.Targets.Claude.Enabled, gemini = saved.Targets.Gemini.Enabled,
+                        codex = saved.Targets.Codex.Enabled, cursor = saved.Targets.Cursor.Enabled
                     }
-                }
+                });
             }
+        }
 
-            if (args["delete_supporting_files"] is JsonArray deleteArr)
-            {
-                foreach (var path in ReadStringList(deleteArr))
-                {
-                    var cleanRel = SkillPaths.SupportingPath(path);
-                    updated.SupportingFiles.Remove(cleanRel);
-                }
-            }
-        }, "mcp:update_skill", ct, args["revision"]?.GetValue<long>(), args["expected_hash"]?.GetValue<string>()).ConfigureAwait(false);
+        ScopeChangeResult? scopeResult = null;
+        if (scope is not null)
+            scopeResult = await _syncEngine.SetScopeAsync(names, scope, "mcp:set_skill_delivery", ct).ConfigureAwait(false);
+        var after = ContextBudget.Calculate(_syncEngine.ListLibraryWithContents());
         return JsonSerializer.Serialize(new
         {
-            status = "updated",
-            name = saved.Name,
-            revision = saved.Revision,
-            content_hash = ContentHasher.ComputeContentHash(saved),
-            message = $"Skill '{saved.Name}' updated non-destructively and synced across providers."
-        }, IndentedJson);
+            status = (scopeResult?.Changed.Count ?? 0) > 0 || toolChanges.Count > 0 ? "updated" : "unchanged",
+            scope = scopeResult is null ? null : new { scopeResult.Scope, scopeResult.Changed, scopeResult.Unchanged, scopeResult.Skipped },
+            ai_tools = toolChanges.Count > 0 ? toolChanges : null,
+            activated_templates = activated.Count > 0 ? activated : null,
+            skipped = skipped.Count > 0 ? skipped : null,
+            always_loaded_tokens_before = before,
+            always_loaded_tokens_after = after.Tokens,
+            budget_state = after.State,
+            message = scopeResult?.Scope == CanonicalSkillModel.ScopeProject
+                ? "These skills left the tools' global folders. Enable them for a repository with configure_project."
+                : null
+        }, SnakeJson);
     }
-
     private async Task<string> ExecuteDeleteSkillAsync(JsonObject args, CancellationToken ct)
     {
         var rawName = args["name"]?.GetValue<string>()
@@ -269,147 +287,6 @@ public sealed partial class McpJsonRpcHandler
             status = "deleted",
             name = slug,
             message = $"Skill '{slug}' removed from canonical store and all AI providers."
-        }, IndentedJson);
-    }
-
-    private async Task<string> ExecuteManageSkillTagsAsync(JsonObject args, CancellationToken ct)
-    {
-        var action = (args["action"]?.GetValue<string>() ?? "list").Trim().ToLowerInvariant();
-        switch (action)
-        {
-            case "list":
-            {
-                return JsonSerializer.Serialize(new { action, tags = _syncEngine.ListTags() }, StructuredJson);
-            }
-
-            case "create":
-            {
-                var tag = await _syncEngine.CreateTagAsync(args["tag"]?.GetValue<string>()
-                    ?? throw new ArgumentException("tag is required."), ct).ConfigureAwait(false);
-                return JsonSerializer.Serialize(new { action, tag }, StructuredJson);
-            }
-
-            case "undo":
-            {
-                if (!Guid.TryParse(args["undo_id"]?.GetValue<string>(), out var id))
-                {
-                    throw new ArgumentException("undo_id is required.");
-                }
-                var updated = await _syncEngine.UndoTagChangeAsync(id, ct).ConfigureAwait(false);
-                return JsonSerializer.Serialize(new { action, updated_skills = updated }, StructuredJson);
-            }
-
-            case "add":
-            case "remove":
-            {
-                var skillName = args["skill_name"]?.GetValue<string>()
-                    ?? args["name"]?.GetValue<string>()
-                    ?? throw new ArgumentException($"Parameter 'skill_name' is required for action '{action}'.");
-                var rawTags = ReadStringList(args["tags"]).Select(SyncEngine.NormalizeTag).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-                if (args["tag"]?.GetValue<string>() is { } singleTagVal && !string.IsNullOrWhiteSpace(singleTagVal))
-                {
-                    rawTags.Add(singleTagVal);
-                }
-                var tags = rawTags
-                    .Select(SyncEngine.NormalizeTag)
-                    .ToList();
-
-                var saved = await _syncEngine.EditSkillAsync(skillName, updated =>
-                {
-                    updated.Tags = action == "add"
-                        ? updated.Tags.Concat(tags).Distinct(StringComparer.OrdinalIgnoreCase).ToList()
-                        : updated.Tags.Except(tags, StringComparer.OrdinalIgnoreCase).ToList();
-                }, $"mcp:tags_{action}", ct).ConfigureAwait(false);
-                return JsonSerializer.Serialize(new
-                {
-                    status = "ok",
-                    action,
-                    skill_name = saved.Name,
-                    tags = saved.Tags
-                }, IndentedJson);
-            }
-
-            case "rename":
-            {
-                var oldTag = args["old_tag"]?.GetValue<string>()
-                    ?? throw new ArgumentException("Parameter 'old_tag' is required for action 'rename'.");
-                var newTag = args["new_tag"]?.GetValue<string>()
-                    ?? throw new ArgumentException("Parameter 'new_tag' is required for action 'rename'.");
-
-                var change = await _syncEngine.ChangeTagAsync(oldTag, newTag, ct).ConfigureAwait(false);
-                return JsonSerializer.Serialize(new
-                {
-                    status = "renamed",
-                    old_tag = oldTag,
-                    new_tag = SyncEngine.NormalizeTag(newTag),
-                    updated_skills = change.UpdatedSkills,
-                    undo_id = change.UndoId
-                }, IndentedJson);
-            }
-
-            case "delete":
-            {
-                var tags = ReadStringList(args["tags"]);
-                if (tags.Count == 0 && args["old_tag"]?.GetValue<string>() is { } singleTag)
-                {
-                    tags.Add(singleTag);
-                }
-
-                if (tags.Count == 0) throw new ArgumentException("Supply at least one tag.");
-                tags = tags.Select(SyncEngine.NormalizeTag).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-                var totalUpdated = 0;
-                Guid? undoId = null;
-                foreach (var tag in tags)
-                {
-                    var change = await _syncEngine.ChangeTagAsync(tag, null, ct).ConfigureAwait(false);
-                    totalUpdated += change.UpdatedSkills;
-                    undoId = change.UndoId ?? undoId;
-                }
-
-                return JsonSerializer.Serialize(new
-                {
-                    status = "deleted",
-                    deleted_tags = tags,
-                    updated_skills = totalUpdated,
-                    undo_id = tags.Count == 1 ? undoId : null
-                }, IndentedJson);
-            }
-
-            default:
-                throw new ArgumentException($"Unsupported tag action '{action}'.");
-        }
-    }
-
-    private async Task<string> ExecuteToggleSkillProviderAsync(JsonObject args, CancellationToken ct)
-    {
-        var name = args["name"]?.GetValue<string>()
-            ?? throw new ArgumentException("Parameter 'name' is required.");
-        var providerStr = args["provider"]?.GetValue<string>()
-            ?? throw new ArgumentException("Parameter 'provider' is required.");
-        var enabled = args["enabled"]?.GetValue<bool>()
-            ?? throw new ArgumentException("Parameter 'enabled' is required.");
-
-        if (!Enum.TryParse<ProviderType>(providerStr, ignoreCase: true, out var provider) ||
-            !Enum.IsDefined(provider) || provider == ProviderType.Canonical)
-        {
-            throw new ArgumentException($"Invalid provider '{providerStr}'. Expected claude, gemini, codex, or cursor.");
-        }
-
-        var saved = await _syncEngine.SetProviderAsync(name, provider, enabled, "mcp:toggle_skill_provider", ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new
-        {
-            status = "updated",
-            name = saved.Name,
-            provider = provider.ToString().ToLowerInvariant(),
-            enabled,
-            source_category = saved.SourceCategory,
-            enabled_providers = new
-            {
-                claude = saved.Targets.Claude.Enabled,
-                gemini = saved.Targets.Gemini.Enabled,
-                codex = saved.Targets.Codex.Enabled,
-                cursor = saved.Targets.Cursor.Enabled
-            }
         }, IndentedJson);
     }
 
@@ -503,7 +380,7 @@ public sealed partial class McpJsonRpcHandler
         var repo = args["repo"]?.GetValue<string>();
         var path = args["path"]?.GetValue<string>();
         if (string.IsNullOrWhiteSpace(repo) || string.IsNullOrWhiteSpace(path))
-            throw new ArgumentException("Parameters 'repo' and 'path' are required. Use the values from search_community_skills or browse_community_repo.");
+            throw new ArgumentException("Parameters 'repo' and 'path' are required. Use the values from find_community_skills.");
         var gitRef = args["git_ref"]?.GetValue<string>();
         var preview = await _importer.PreviewCommunitySkillAsync(repo, path, string.IsNullOrWhiteSpace(gitRef) ? "HEAD" : gitRef, ct).ConfigureAwait(false);
         var maxChars = Math.Clamp(args["max_chars"]?.GetValue<int>() ?? 60000, 1000, 200000);
@@ -562,7 +439,7 @@ public sealed partial class McpJsonRpcHandler
             files = includeFiles ? contents : null,
             next_step = preview.IsInstalled
                 ? "This skill is already in the library as '" + (preview.ExistingName ?? preview.Slug) + "'."
-                : "To import, call prepare_skill_import with repo, path and git_ref = revision, then apply_skill_import (or import_community_skill with source '" + preview.Repo + "/" + preview.Path + "')."
+                : "To import, call import_skill with repo '" + preview.Repo + "', path '" + preview.Path + "' and revision '" + preview.Revision + "'."
         }, StructuredJson);
     }
 
@@ -583,53 +460,39 @@ public sealed partial class McpJsonRpcHandler
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower
     };
 
-    private async Task<string> ExecutePrepareImportAsync(JsonObject args, CancellationToken ct)
-    {
-        var selection = args.Deserialize<SkillImportSelection>(StructuredJson)!;
-        var plan = await _importer.PrepareImportAsync(selection, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(plan, StructuredJson);
-    }
-
-    private async Task<string> ExecuteApplyImportAsync(JsonObject args, CancellationToken ct)
-    {
-        if (!Guid.TryParse(args["plan_id"]?.GetValue<string>(), out var id))
-        {
-            throw new ArgumentException("Invalid plan_id.");
-        }
-        var placement = ReadImportPlacement(args);
-        var request = new SkillImportApplyRequest(args["revision"]!.GetValue<string>(), args["name"]?.GetValue<string>(),
-            ReadStringList(args["providers"]), placement.Scope, placement.Tags);
-        var model = await _importer.ApplyImportAsync(id, request, ct).ConfigureAwait(false);
-        var report = new Dictionary<string, object?>
-        {
-            ["name"] = model.Name,
-            ["revision"] = model.Revision,
-            ["destinations"] = model.Destinations
-        };
-        foreach (var (key, value) in await CompleteImportPlacementAsync([model.Name], placement, appliedAtImport: true, ct).ConfigureAwait(false))
-            report[key] = value;
-        AddUntaggedHint(report, model.Name);
-        return SerializeReport(report, StructuredJson);
-    }
-
     /// <summary>Tier-1 AI tools found on this PC: what an import syncs to unless the caller says otherwise.</summary>
     private IReadOnlyList<string> DetectedDefaultProviders() =>
         _discovery.DiscoverProviders().Where(info => info.IsInstalled && info.Provider is ProviderType.Claude or ProviderType.Gemini or ProviderType.Codex)
             .Select(info => info.Provider.ToString().ToLowerInvariant()).ToArray();
 
-    private async Task<string> ExecuteImportCommunitySkillAsync(JsonObject args, CancellationToken ct)
+    /// <summary>search_community_skills and browse_community_repo in one tool: a repo lists (or searches) that repository.</summary>
+    private Task<string> ExecuteFindCommunitySkillsAsync(JsonObject args, CancellationToken ct) =>
+        string.IsNullOrWhiteSpace(args["repo"]?.GetValue<string>())
+            ? ExecuteSearchCommunitySkillsAsync(args, ct)
+            : ExecuteBrowseCommunityRepoAsync(args, ct);
+
+    /// <summary>
+    /// Imports one community skill and places it (scope, projects, tags) in the same call. A skill with scripts is
+    /// imported only after confirm_scripts; the confirmation answer carries the resolved commit, and a call with that
+    /// revision imports exactly that commit even if the repository moved on in between.
+    /// </summary>
+    private async Task<string> ExecuteImportSkillAsync(JsonObject args, CancellationToken ct)
     {
-        var source = args["source"]?.GetValue<string>()
-            ?? throw new ArgumentException("Parameter 'source' is required.");
-        var autoSync = args["auto_sync"]?.GetValue<bool>() ?? true;
+        var source = args["source"]?.GetValue<string>();
+        var repo = args["repo"]?.GetValue<string>();
+        var path = args["path"]?.GetValue<string>();
+        var revision = args["revision"]?.GetValue<string>()?.Trim();
+        if (string.IsNullOrWhiteSpace(source) && string.IsNullOrWhiteSpace(repo))
+            throw new ArgumentException("Give source, or repo and path from find_community_skills.");
+        if (string.IsNullOrWhiteSpace(source) && string.IsNullOrWhiteSpace(path))
+            throw new ArgumentException("path is required with repo.");
         var confirmScripts = args["confirm_scripts"]?.GetValue<bool>() ?? false;
-        var requested = ReadStringList(args["providers"]);
-        IReadOnlyList<string> providers = !autoSync ? [] : requested.Count > 0 ? requested : DetectedDefaultProviders();
+        IReadOnlyList<string> providers = args["providers"] is JsonArray ? ReadStringList(args["providers"]) : DetectedDefaultProviders();
         // Validated before anything is downloaded, so a wrong project or tag never leaves a half-placed import behind.
         var placement = ReadImportPlacement(args);
         var global = (placement.Scope ?? CanonicalSkillModel.ScopeGlobal) == CanonicalSkillModel.ScopeGlobal;
 
-        if (source.Trim().StartsWith("local/", StringComparison.OrdinalIgnoreCase))
+        if (source is not null && source.Trim().StartsWith("local/", StringComparison.OrdinalIgnoreCase))
         {
             var local = await _importer.ImportAsync(new SkillImportRequest(Source: source, RawMarkdown: null, FileName: null), ct).ConfigureAwait(false);
             var names = local.Skills.Select(skill => skill.Name).ToList();
@@ -646,19 +509,30 @@ public sealed partial class McpJsonRpcHandler
             return SerializeReport(localReport, IndentedJson);
         }
 
-        var plan = await _importer.PrepareImportAsync(new SkillImportSelection(Source: source), ct).ConfigureAwait(false);
+        var selection = string.IsNullOrWhiteSpace(source)
+            ? new SkillImportSelection(Repo: repo, Path: path, GitRef: string.IsNullOrWhiteSpace(revision) ? null : revision)
+            : new SkillImportSelection(Source: source);
+        var plan = await _importer.PrepareImportAsync(selection, ct).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(revision) && !string.Equals(plan.Revision, revision, StringComparison.OrdinalIgnoreCase))
+        {
+            if (plan.Repository is null)
+                throw new ArgumentException($"This source changed since revision {revision} was reviewed. Preview it again.");
+            plan = await _importer.PrepareImportAsync(new SkillImportSelection(Repo: plan.Repository, Path: plan.Path, GitRef: revision), ct).ConfigureAwait(false);
+            if (!string.Equals(plan.Revision, revision, StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException($"Revision {revision} could not be pinned (resolved {plan.Revision}). Nothing was imported.");
+        }
         var stars = plan.Repository is { } repository ? await _importer.GetStarsAsync(repository, ct).ConfigureAwait(false) : null;
         var scripts = plan.Scripts ?? [];
         if (scripts.Count > 0 && !confirmScripts)
         {
-            // Hands-free confirmation: the assistant asks in chat, then calls again with confirm_scripts: true.
+            // Hands-free confirmation: the assistant asks in chat, then calls again with confirm_scripts and this revision.
             var starsText = stars is { } count ? " (★ " + count.ToString("N0", System.Globalization.CultureInfo.InvariantCulture) + " stars)" : string.Empty;
             var risky = scripts.SelectMany(script => script.Concerns).Distinct().Take(5).ToArray();
             var where = placement.Projects.Count > 0
                 ? " as Project-only for " + string.Join(", ", placement.Projects.Select(project => project.Label))
                 : !global ? " with scope " + placement.Scope
                 : providers.Count > 0 ? " and sync it to " + string.Join(", ", providers) : string.Empty;
-            var question = "This skill from " + (plan.Repository ?? source) + starsText + " contains " + scripts.Count +
+            var question = "This skill from " + (plan.Repository ?? source ?? repo) + starsText + " contains " + scripts.Count +
                 " item(s) an agent may run: " + string.Join(", ", scripts.Take(8).Select(script => script.Path)) +
                 (risky.Length > 0 ? " (risky patterns: " + string.Join("; ", risky) + ")" : string.Empty) +
                 ". Do you want me to import it" + where + " anyway?";
@@ -675,7 +549,8 @@ public sealed partial class McpJsonRpcHandler
                 would_sync_to = global ? providers : [],
                 would_apply = placement.Describe(),
                 ask_user = question,
-                next_step = "If the user agrees, call import_community_skill again with the same source, scope, projects and tags, and confirm_scripts: true."
+                next_step = "If the user agrees, call import_skill again with the same arguments plus revision: '" + plan.Revision +
+                    "' and confirm_scripts: true, so exactly the reviewed commit is imported."
             }, StructuredJson);
         }
         var saved = await _importer.ApplyImportAsync(plan.PlanId,
@@ -706,7 +581,6 @@ public sealed partial class McpJsonRpcHandler
         AddUntaggedHint(report, saved.Name);
         return SerializeReport(report, IndentedJson);
     }
-
     private void AddUntaggedHint(Dictionary<string, object?> report, params string[] names)
     {
         var hint = UntaggedImportHint(names.Select(name => _syncEngine.GetSkill(name)).OfType<CanonicalSkillModel>());
@@ -727,119 +601,24 @@ public sealed partial class McpJsonRpcHandler
             "Next time pass tags in the import call itself.");
     }
 
-    private async Task<string> ExecuteCheckUpdateAsync(CancellationToken ct)
+    /// <summary>Connected AI tools and library counts, reported by audit.</summary>
+    private object SyncStatus()
     {
-        var updates = Desktop?.Updates ?? throw new InvalidOperationException("Update checks are available in the SkillHub desktop app.");
-        var status = await updates.CheckAsync(ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new
-        {
-            current_version = status.CurrentVersion, current_commit = status.CurrentCommit, latest_version = status.LatestVersion,
-            latest_commit = status.LatestCommit, update_available = status.UpdateAvailable, method = status.Method, source = status.Source,
-            release_url = status.ReleaseUrl, summary = status.Summary, error = status.Error,
-            next_step = status.UpdateAvailable ? "Ask the user whether to install it now; if yes call apply_skillhub_update with confirm: true." : null
-        }, StructuredJson);
-    }
-
-    private async Task<string> ExecuteApplyUpdateAsync(JsonObject args, CancellationToken ct)
-    {
-        if (args["confirm"]?.GetValue<bool>() != true) throw new ArgumentException("Set confirm: true after the user agreed to install the update.");
-        var updates = Desktop?.Updates ?? throw new InvalidOperationException("Updates can be installed from the SkillHub desktop app.");
-        var result = await updates.PrepareAsync(ct).ConfigureAwait(false);
-        if (result.Started) Desktop.ExitForUpdate?.Invoke();
-        return JsonSerializer.Serialize(result, StructuredJson);
-    }
-
-    private async Task<string> ExecuteSetPreferencesAsync(JsonObject args, CancellationToken ct)
-    {
-        if (args["continuous_learning"]?.GetValue<bool>() is { } learning)
-        {
-            Desktop?.Preferences?.SetContinuousLearning(learning);
-            await BootstrapManager.ApplyContinuousLearningAsync(_syncEngine, learning, ct).ConfigureAwait(false);
-        }
-        return JsonSerializer.Serialize(new
-        {
-            continuous_learning = _syncEngine.ContinuousLearning,
-            message = _syncEngine.ContinuousLearning
-                ? "Continuous skill learning is on. AI tools will offer a skill improvement only after solving something non-trivial."
-                : "Continuous skill learning is off. The learning notes were removed from your synced skills."
-        }, StructuredJson);
-    }
-
-    private async Task<string> ExecuteProposeAsync(JsonObject args, CancellationToken ct)
-    {
-        var files = args["files"] is JsonObject map
-            ? map.ToDictionary(pair => pair.Key, pair => pair.Value?.GetValue<string>() ?? string.Empty)
-            : null;
-        var proposal = await _proposals.ProposeAsync(args["skill"]?.GetValue<string>() ?? throw new ArgumentException("skill is required."),
-            args["summary"]?.GetValue<string>() ?? string.Empty, args["instructions_markdown"]?.GetValue<string>(),
-            args["description"]?.GetValue<string>(), args["when_to_use"]?.GetValue<string>(), files, "mcp", ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new
-        {
-            status = "saved", id = proposal.Id, skill = proposal.Skill, summary = proposal.Summary,
-            message = "Saved. Review it later with list_skill_proposals or in SkillHub, and apply it with apply_skill_proposal."
-        }, StructuredJson);
-    }
-
-    private async Task<string> ExecuteApplyProposalAsync(JsonObject args, CancellationToken ct)
-    {
-        var id = args["id"]?.GetValue<string>() ?? throw new ArgumentException("id is required.");
-        if (args["dismiss"]?.GetValue<bool>() == true)
-        {
-            _proposals.Dismiss(id);
-            return JsonSerializer.Serialize(new { status = "dismissed", id }, StructuredJson);
-        }
-        var saved = await _proposals.ApplyAsync(id, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new
-        {
-            status = "applied", id, skill = saved.Name, revision = saved.Revision,
-            message = "Updated '" + saved.GetEffectiveTitle() + "'. The previous version is in its History."
-        }, StructuredJson);
-    }
-
-    private string ExecuteGetSyncStatus()
-    {
-        var providers = _discovery.DiscoverProviders()
-            .Where(p => p.Provider != ProviderType.Canonical)
-            .Select(p => new
-            {
-                provider = p.Provider.ToString().ToLowerInvariant(),
-                display_name = p.DisplayName,
-                is_installed = p.IsInstalled,
-                skills_directory = p.SkillsRootDirectory
-            })
-            .ToList();
-
         var allSkills = _syncEngine.ListSkills();
-        var userCount = allSkills.Count(s => string.Equals(s.SourceCategory, "user", StringComparison.OrdinalIgnoreCase));
-        var syncedCount = _syncEngine.ListSkills(category: "synced").Count;
-        var templateCount = allSkills.Count(s => string.Equals(s.SourceCategory, "template", StringComparison.OrdinalIgnoreCase));
-
-        return JsonSerializer.Serialize(new
+        return new
         {
             canonical_skills_root = _discovery.CanonicalSkillsRoot,
             counts = new
             {
-                my_skills = userCount,
-                active_and_synced = syncedCount,
-                templates = templateCount,
+                my_skills = allSkills.Count(s => string.Equals(s.SourceCategory, "user", StringComparison.OrdinalIgnoreCase)),
+                active_and_synced = _syncEngine.ListSkills(category: "synced").Count,
+                templates = allSkills.Count(s => string.Equals(s.SourceCategory, "template", StringComparison.OrdinalIgnoreCase)),
                 total_discovered = allSkills.Count
             },
-            providers,
-            recent_activity = _syncEngine.GetRecentActivity().Reverse().Take(10)
-        }, IndentedJson);
-    }
-
-    private async Task<string> ExecuteCatalogCommandAsync(JsonObject args, bool activate, CancellationToken ct)
-    {
-        var id = args["catalog_id"]?.GetValue<string>() ?? throw new ArgumentException("catalog_id is required.");
-        var skill = await _syncEngine.MaterializeCatalogSkillAsync(id, null, activate, "mcp:catalog", ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { skill.Name, skill.Revision, skill.Destinations }, CompactJson);
-    }
-
-    private async Task<string> ExecuteRestoreAsync(JsonObject args, CancellationToken ct)
-    {
-        var name = args["name"]?.GetValue<string>() ?? throw new ArgumentException("name is required.");
-        var skill = await _syncEngine.RestoreSkillAsync(name, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { skill.Name, skill.Revision, skill.Destinations }, CompactJson);
+            ai_tools = _discovery.DiscoverProviders()
+                .Where(p => p.Provider != ProviderType.Canonical && p.IsInstalled)
+                .Select(p => new { provider = p.Provider.ToString().ToLowerInvariant(), skills_directory = p.SkillsRootDirectory }),
+            recent_activity = _syncEngine.GetRecentActivity().Reverse().Take(5)
+        };
     }
 }

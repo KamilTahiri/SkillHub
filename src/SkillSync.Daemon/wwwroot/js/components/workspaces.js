@@ -323,7 +323,7 @@ export function createWorkspaces(root, app) {
   /**
    * "Add by tag / source": attach (or detach) every library skill with a tag or from one source pack in one click.
    * It edits the selection only; Save & sync writes it, like ticking the boxes one by one. Matches the server's tag/source
-   * selection (set_project_skills): managed skills only, never catalog entries or SkillHub's own system skills.
+   * selection (configure_project): managed skills only, never catalog entries or SkillHub's own system skills.
    */
   function bulkPicker(library, chosen, onChange) {
     const groups = packGroups(library);

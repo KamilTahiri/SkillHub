@@ -55,26 +55,25 @@ public static class SkillRestEndpoints
         {
             var settings = preferences.Read();
             return Results.Ok(new { theme = settings.Theme, close_to_tray = settings.CloseToTray, auto_start = startup.IsRegistered,
-                onboarding_completed = settings.OnboardingCompleted, continuous_learning = settings.ContinuousLearning });
+                onboarding_completed = settings.OnboardingCompleted });
         });
         // Self-update: check GitHub (or origin/main on a source checkout), then install and restart.
         api.MapGet("/updates/skillhub", async (bool? refresh, UpdateService updates, CancellationToken ct) =>
             Results.Json(refresh == true || updates.LastStatus is null ? await updates.CheckAsync(ct).ConfigureAwait(false) : updates.LastStatus, WebJsonOptions));
-        api.MapPost("/updates/skillhub/apply", async (McpJsonRpcHandler rpc, UpdateService updates, CancellationToken ct) =>
+        api.MapPost("/updates/skillhub/apply", async (UpdateService updates, IHostApplicationLifetime lifetime, CancellationToken ct) =>
         {
             var result = await updates.PrepareAsync(ct).ConfigureAwait(false);
-            if (result.Started) rpc.Desktop?.ExitForUpdate?.Invoke();
+            if (result.Started)
+            {
+                _ = Task.Run(async () =>
+                {
+                    // Give the response time to reach the window, then let setup replace SkillHub's files.
+                    await Task.Delay(TimeSpan.FromSeconds(1.5)).ConfigureAwait(false);
+                    lifetime.StopApplication();
+                });
+            }
             return Results.Json(result, WebJsonOptions);
         });
-        api.MapPatch("/preferences/learning", async (BooleanPreferenceRequest request, [FromServices] DesktopPreferencesStore preferences,
-            SyncEngine engine, CancellationToken ct) =>
-        {
-            var enabled = RequireEnabled(request);
-            preferences.SetContinuousLearning(enabled);
-            await BootstrapManager.ApplyContinuousLearningAsync(engine, enabled, ct).ConfigureAwait(false);
-            return Results.Ok(new { enabled });
-        });
-        // Saved skill improvements (continuous learning).
         // Skill badges (built-in icon, uploaded image or initials): SkillHub-only side files, never synced to AI tools.
         api.MapGet("/skill-appearance", (SkillAppearanceService appearance) => Results.Json(new { skills = appearance.List() }, WebJsonOptions));
         api.MapPost("/skill-appearance", (SkillAppearanceRequest request, SkillAppearanceService appearance) =>
@@ -83,14 +82,6 @@ public static class SkillRestEndpoints
             if (!string.IsNullOrWhiteSpace(request.Image)) return Results.Json(new { key = request.Key, appearance = appearance.SetImage(request.Key, request.Image) }, WebJsonOptions);
             if (!string.IsNullOrWhiteSpace(request.Icon)) return Results.Json(new { key = request.Key, appearance = appearance.SetIcon(request.Key, request.Icon) }, WebJsonOptions);
             throw new ArgumentException("Choose an icon, upload an image or reset to initials.");
-        });
-        api.MapGet("/proposals", (string? skill, SkillProposalService proposals) => Results.Json(new { proposals = proposals.List(skill) }, WebJsonOptions));
-        api.MapPost("/proposals/{id}/apply", async (string id, SkillProposalService proposals, SyncEngine engine, CancellationToken ct) =>
-            SkillResult(engine, await proposals.ApplyAsync(id, ct).ConfigureAwait(false)));
-        api.MapDelete("/proposals/{id}", (string id, SkillProposalService proposals) =>
-        {
-            proposals.Dismiss(id);
-            return Results.Ok(new { dismissed = id });
         });
         api.MapPatch("/preferences/onboarding", (BooleanPreferenceRequest request, [FromServices] DesktopPreferencesStore preferences) =>
             Results.Ok(new { enabled = preferences.SetOnboardingCompleted(RequireEnabled(request)).OnboardingCompleted }));

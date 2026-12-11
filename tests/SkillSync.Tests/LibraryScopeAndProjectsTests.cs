@@ -52,21 +52,17 @@ public sealed class LibraryScopeAndProjectsTests : IDisposable
     }
 
     [Fact]
-    public async Task LearningNoteGoesOnlyToUserAuthoredSkillsAndIsStrippedFromVendorCopies()
+    public async Task NoCopyCarriesALearningNoteAndAuthorshipStillFollowsProvenance()
     {
         await using var engine = new SyncEngine(new ProviderDiscoveryService(_root));
         await engine.CreateSkillAsync(Skill("my-notes", "Takes notes for the user"), "test");
         await engine.CreateSkillAsync(Skill("vendor-audio", "Adds sound to games", "acme/game-skills"), "test");
-        // A vendor skill whose provenance was recorded later still carries the old note until the next sync.
         await engine.CreateSkillAsync(Skill("vendor-late", "Adds lighting to games"), "test");
         await engine.SynchronizeAllAsync();
-        Assert.Contains(LearningFooter.Start, File.ReadAllText(GeminiCopy("my-notes")));
-        Assert.DoesNotContain(LearningFooter.Start, File.ReadAllText(GeminiCopy("vendor-audio")));
-        Assert.Contains(LearningFooter.Start, File.ReadAllText(GeminiCopy("vendor-late")));
+        foreach (var name in new[] { "my-notes", "vendor-audio", "vendor-late" })
+            Assert.DoesNotContain(LearningFooter.Start, File.ReadAllText(GeminiCopy(name)));
 
         await engine.EditSkillAsync("vendor-late", model => model.Passthrough["import_source"] = "acme/game-skills", "test");
-        await engine.SynchronizeAllAsync();
-        Assert.DoesNotContain(LearningFooter.Start, File.ReadAllText(GeminiCopy("vendor-late")));
         Assert.True(SyncEngine.IsUserAuthored(engine.GetSkill("my-notes")!));
         Assert.False(SyncEngine.IsUserAuthored(engine.GetSkill("vendor-late")!));
         Assert.Equal("user", engine.GetSkill("vendor-late")!.SourceCategory);
@@ -76,11 +72,10 @@ public sealed class LibraryScopeAndProjectsTests : IDisposable
     public void BootstrapTellsAgentsToSuggestProjectOnlyPacks()
     {
         var bootstrap = BootstrapManager.CreateBootstrapSkillModel();
-        Assert.Contains("SUGGEST PROJECT-ONLY PROACTIVELY", bootstrap.InstructionsMarkdown);
-        Assert.Contains("`get_context_budget` reports `warning` or `over`", bootstrap.InstructionsMarkdown);
-        Assert.Contains("Attach it to this project?", bootstrap.InstructionsMarkdown);
-        Assert.Contains("domain-specific project", bootstrap.WhenToUse);
-        Assert.Contains("13. **CONTINUOUS SKILL LEARNING (ON):**", bootstrap.InstructionsMarkdown);
+        Assert.Contains("Project-only", bootstrap.InstructionsMarkdown);
+        Assert.Contains("When `audit` reports a budget `warning` or `over`, suggest this once.", bootstrap.InstructionsMarkdown);
+        Assert.Contains("offer once to attach it", bootstrap.InstructionsMarkdown);
+        Assert.DoesNotContain("CONTINUOUS SKILL LEARNING", bootstrap.InstructionsMarkdown);
     }
 
     [Fact]
@@ -139,19 +134,19 @@ public sealed class LibraryScopeAndProjectsTests : IDisposable
         await engine.CreateSkillAsync(Skill("chat-handoff", "Prepare a handoff for a new chat"), "test");
         var rpc = await Initialized(engine);
         var list = await rpc.ProcessMessageAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""");
-        foreach (var tool in new[] { "lint_library", "get_context_budget", "set_skill_scope", "test_skill_trigger", "list_projects", "set_project_skills" })
+        foreach (var tool in new[] { "audit", "set_skill_delivery", "test_skill_trigger", "inspect_projects", "configure_project" })
             Assert.Contains("\"" + tool + "\"", list);
 
-        var budget = await Call(rpc, "get_context_budget", new { });
+        var budget = (await Call(rpc, "audit", new { }))["budget"]!;
         Assert.Contains(budget["packs"]!.AsArray(), pack => pack!["pack"]!.GetValue<string>() == "acme/blender");
-        var scoped = await Call(rpc, "set_skill_scope", new { scope = "project", source = "acme/blender" });
-        Assert.Equal("blender-export", scoped["changed"]![0]!.GetValue<string>());
+        var scoped = await Call(rpc, "set_skill_delivery", new { scope = "project", sources = new[] { "acme/blender" } });
+        Assert.Equal("blender-export", scoped["scope"]!["changed"]![0]!.GetValue<string>());
         Assert.True(scoped["always_loaded_tokens_after"]!.GetValue<int>() < scoped["always_loaded_tokens_before"]!.GetValue<int>());
         var projectOnly = await Call(rpc, "list_skills", new { scope = "project" });
         Assert.Equal(1, projectOnly["count"]!.GetValue<int>());
         Assert.Equal("acme/blender", projectOnly["skills"]![0]!["import_source"]!.GetValue<string>());
-        var personal = await Call(rpc, "set_skill_scope", new { scope = "off", names = new[] { "chat-handoff" } });
-        Assert.Equal("off", personal["scope"]!.GetValue<string>());
+        var personal = await Call(rpc, "set_skill_delivery", new { scope = "off", names = new[] { "chat-handoff" } });
+        Assert.Equal("off", personal["scope"]!["scope"]!.GetValue<string>());
     }
 
     [Fact]
@@ -169,7 +164,7 @@ public sealed class LibraryScopeAndProjectsTests : IDisposable
 
         // Without make_project_only the pack stays Global: highest scope wins, so it is served from the global folders,
         // reported as also_global, and no duplicate copy is written into the project.
-        var first = await Call(rpc, "set_project_skills", new { path = project, source = "acme/roblox" });
+        var first = await Call(rpc, "configure_project", new { path = project, sources = new[] { "acme/roblox" } });
         Assert.Equal(2, first["project"]!["also_global"]!.AsArray().Count);
         Assert.Contains("make_project_only", first["message"]!.GetValue<string>());
         Assert.False(File.Exists(Path.Combine(project, ".claude", "skills", "roblox-ui", "SKILL.md")));
@@ -177,7 +172,7 @@ public sealed class LibraryScopeAndProjectsTests : IDisposable
         Assert.True(File.Exists(GeminiCopy("roblox-ui")));
 
         // Fix: move the pack to Project-only from the same call; now the project gets its copies.
-        var second = await Call(rpc, "set_project_skills", new { path = project, source = "acme/roblox", make_project_only = true });
+        var second = await Call(rpc, "configure_project", new { path = project, sources = new[] { "acme/roblox" }, make_project_only = true });
         Assert.Empty(second["project"]!["also_global"]!.AsArray());
         Assert.True(File.Exists(Path.Combine(project, ".cursor", "rules", "roblox-audio.mdc")));
         var exclude = File.ReadAllText(Path.Combine(project, ".git", "info", "exclude"));
@@ -189,7 +184,7 @@ public sealed class LibraryScopeAndProjectsTests : IDisposable
         Assert.True(File.Exists(Path.Combine(project, ".gemini", "skills", "roblox-ui", "SKILL.md")));
         Assert.DoesNotContain(LearningFooter.Start, File.ReadAllText(Path.Combine(project, ".claude", "skills", "roblox-ui", "SKILL.md")));
 
-        var projects = await Call(rpc, "list_projects", new { });
+        var projects = await Call(rpc, "inspect_projects", new { });
         Assert.Equal(["roblox-audio", "roblox-ui"], projects["projects"]![0]!["skills"]!.AsArray().Select(node => node!.GetValue<string>()).ToArray());
         Assert.True(projects["projects"]![0]!["git_repo"]!.GetValue<bool>());
 
@@ -254,7 +249,7 @@ public sealed class LibraryScopeAndProjectsTests : IDisposable
         Assert.Contains(single.Findings, finding => finding.Code == "missing-companion" && finding.Message.Contains("roblox-ui-genre-scifi"));
 
         var rpc = await Initialized(engine);
-        var viaMcp = await Call(rpc, "lint_library", new { });
+        var viaMcp = await Call(rpc, "audit", new { });
         Assert.Equal(report.Score, viaMcp["score"]!.GetValue<int>());
         Assert.Single(viaMcp["collisions"]!.AsArray());
     }
