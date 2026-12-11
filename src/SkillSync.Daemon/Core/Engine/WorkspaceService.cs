@@ -75,7 +75,19 @@ public sealed record WorkspaceStatus(
     [property: JsonPropertyName("also_global")] IReadOnlyList<string>? AlsoGlobal = null,
     [property: JsonPropertyName("off_skills")] IReadOnlyList<string>? OffSkills = null,
     [property: JsonPropertyName("umbrella")] bool Umbrella = false,
-    [property: JsonPropertyName("children")] IReadOnlyList<string>? Children = null);
+    [property: JsonPropertyName("children")] IReadOnlyList<string>? Children = null,
+    [property: JsonPropertyName("shared_with")] IReadOnlyList<SharedProject>? SharedWith = null);
+
+/// <summary>
+/// Another project that writes into the same folder: the umbrella above a project registered in one of its subfolders, or
+/// such a project seen from its umbrella. Their skills merge in that folder; <see cref="Skills"/> are the other project's.
+/// </summary>
+public sealed record SharedProject(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("path")] string Path,
+    [property: JsonPropertyName("relation")] string Relation,
+    [property: JsonPropertyName("skills")] IReadOnlyList<string> Skills);
 
 /// <summary>
 /// Projects chosen library skills into a project's own AI folders (<c>.claude/skills</c>, <c>.agents/skills</c>,
@@ -297,6 +309,21 @@ public sealed partial class WorkspaceService : IDisposable
         return synced;
     }
 
+    /// <summary>Project names per chosen skill key (library name or catalog id), for "Project-only · Videogames, SkillHub" labels.</summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<string>> ProjectNamesBySkill() =>
+        ReadAll().SelectMany(record => record.Skills.Select(skill => (Skill: skill, record.Name)))
+            .GroupBy(item => item.Skill, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => (IReadOnlyList<string>)group.Select(item => item.Name)
+                .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToList(), StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Adds the project names to listed skills.</summary>
+    public IReadOnlyList<SkillSummary> WithProjects(IEnumerable<SkillSummary> skills)
+    {
+        var projects = ProjectNamesBySkill();
+        return skills.Select(skill => projects.TryGetValue(skill.IsCatalogOnly ? skill.CatalogId ?? skill.Name : skill.Name, out var names) ||
+            projects.TryGetValue(skill.Name, out names) ? skill with { Projects = names } : skill).ToList();
+    }
+
     public IReadOnlyList<WorkspaceStatus> List() => ReadAll().OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase).Select(Status).ToArray();
 
     public WorkspaceStatus Get(string id) => Status(Read(id));
@@ -410,7 +437,7 @@ public sealed partial class WorkspaceService : IDisposable
             {
                 foreach (var folder in ExcludeFolders(record, OwnedChildren(record)))
                 {
-                    try { GitExclude.Write(folder, []); }
+                    try { GitExclude.Write(folder, [], ExcludeOwner(record, folder)); }
                     catch (Exception error) when (error is IOException or UnauthorizedAccessException) { kept.Add(new(".git/info/exclude", error.Message)); }
                 }
             }
@@ -495,21 +522,14 @@ public sealed partial class WorkspaceService : IDisposable
             _issues[record.Id] = issues;
             return;
         }
-        var desired = DesiredFiles(record, missing, issues);
+        var desired = ExpandUmbrella(record, DesiredFiles(record, missing, issues), focus);
         foreach (var slug in missing) issues.Add(new(slug, "This skill is no longer in your library."));
-        issues.AddRange(OverlapIssues(record));
+        if (record.Umbrella == true && UmbrellaChildren(record.Path).Count == 0)
+            issues.Add(new(record.Path, "This umbrella folder has no subfolders yet. New subfolders get the skills automatically."));
         var previousChildren = OwnedChildren(record);
-        if (record.Umbrella == true)
-        {
-            // One copy per direct subfolder, none in the umbrella folder itself.
-            // The subfolder the AI works in first, so its copy is current as early as possible; then alphabetical.
-            var first = FocusFolder(record.Path, true, focus);
-            var children = UmbrellaChildren(record.Path)
-                .OrderBy(child => string.Equals(child, first, StringComparison.OrdinalIgnoreCase) ? 0 : 1).ToList();
-            desired = children.SelectMany(child => desired.Select(file => (Key: child + "/" + file.Key, file.Value)))
-                .ToDictionary(file => file.Key, file => file.Value, StringComparer.OrdinalIgnoreCase);
-            if (children.Count == 0) issues.Add(new(record.Path, "This umbrella folder has no subfolders yet. New subfolders get the skills automatically."));
-        }
+        // An umbrella and a project registered in one of its subfolders write into the same folder: their skills merge
+        // there, and neither overwrites as "foreign" nor deletes a copy the other still wants.
+        var shared = NeighbourFiles(record);
 
         foreach (var (relative, content) in desired)
         {
@@ -523,7 +543,7 @@ public sealed partial class WorkspaceService : IDisposable
                 continue;
             }
             var owned = record.Owned.GetValueOrDefault(relative);
-            if (onDisk is not null && onDisk != owned)
+            if (onDisk is not null && onDisk != owned && !shared.IsTheirs(path, onDisk))
             {
                 issues.Add(new(relative, owned is null
                     ? "A file the project already had is in the way. SkillHub left it untouched."
@@ -546,8 +566,14 @@ public sealed partial class WorkspaceService : IDisposable
         foreach (var relative in record.Owned.Keys.Where(key => !desired.ContainsKey(key)).ToArray())
         {
             var path = SkillPaths.Resolve(record.Path, relative);
+            if (shared.Wanted.Contains(Path.GetFullPath(path)))
+            {
+                // The neighbouring project still delivers this copy: hand it over instead of deleting it.
+                record.Owned.Remove(relative);
+                continue;
+            }
             var onDisk = ReadHash(path);
-            if (onDisk is null || onDisk == record.Owned[relative])
+            if (onDisk is null || onDisk == record.Owned[relative] || shared.IsTheirs(path, onDisk))
             {
                 try
                 {
@@ -576,7 +602,15 @@ public sealed partial class WorkspaceService : IDisposable
                 ? GitExclude.EntriesFor(record.Owned.Keys.Where(key => ChildOf(key) is null))
                 : GitExclude.EntriesFor(record.Owned.Keys.Where(key => string.Equals(ChildOf(key), child, StringComparison.OrdinalIgnoreCase))
                     .Select(key => key[(child.Length + 1)..]));
-            try { GitExclude.Write(folder, entries); }
+            try
+            {
+                var owner = ExcludeOwner(record, folder);
+                GitExclude.Write(folder, entries, owner);
+                // Before 1.10 an umbrella wrote its subfolder blocks without its own tag. Clear such a block unless it
+                // belongs to a project registered in that subfolder.
+                if (owner is not null && !ReadAll().Any(other => other.Id != record.Id && SamePath(other.Path, folder)))
+                    GitExclude.Write(folder, [], null);
+            }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
                 issues.Add(new(".git/info/exclude", "Could not keep the skill folders out of Git: " + error.Message));
@@ -587,21 +621,72 @@ public sealed partial class WorkspaceService : IDisposable
         await WriteAsync(record).ConfigureAwait(false);
     }
 
+    /// <summary>The umbrella's per-subfolder copies: one per direct subfolder, none in the umbrella folder itself, the
+    /// subfolder the AI works in first (so its copy is current as early as possible), then alphabetical.</summary>
+    private static Dictionary<string, string> ExpandUmbrella(WorkspaceRecord record, Dictionary<string, string> desired, string? focus = null)
+    {
+        if (record.Umbrella != true) return desired;
+        var first = FocusFolder(record.Path, true, focus);
+        return UmbrellaChildren(record.Path)
+            .OrderBy(child => string.Equals(child, first, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+            .SelectMany(child => desired.Select(file => (Key: child + "/" + file.Key, file.Value)))
+            .ToDictionary(file => file.Key, file => file.Value, StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static string Full(string path) => Path.GetFullPath(path).TrimEnd('\\', '/');
+
+    private static bool SamePath(string left, string right) => string.Equals(Full(left), Full(right), StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
-    /// A folder registered as its own project while an umbrella project also writes into it gets two managers for the same
-    /// files: double work, and copies that fight once their skill lists differ. Both projects report the overlap.
+    /// True when <paramref name="inner"/> is registered on a direct, non-hidden subfolder of the umbrella <paramref name="umbrella"/>,
+    /// so both write skill copies into that one folder.
     /// </summary>
-    private IEnumerable<WorkspaceIssue> OverlapIssues(WorkspaceRecord record)
+    private static bool WritesInto(WorkspaceRecord umbrella, WorkspaceRecord inner)
+    {
+        if (umbrella.Umbrella != true || inner.Umbrella == true) return false;
+        var parent = Path.GetDirectoryName(Full(inner.Path));
+        return parent is not null && SamePath(parent, umbrella.Path) && !IsIgnoredName(Path.GetFileName(Full(inner.Path)));
+    }
+
+    /// <summary>Projects that write into the same folders as <paramref name="record"/>.</summary>
+    private IEnumerable<(WorkspaceRecord Other, string Relation)> Neighbours(WorkspaceRecord record)
     {
         foreach (var other in ReadAll().Where(item => item.Id != record.Id))
         {
-            var (umbrella, inner) = record.Umbrella == true ? (record, other) : other.Umbrella == true ? (other, record) : (null, null);
-            if (umbrella is null || inner is null || FocusFolder(umbrella.Path, true, inner.Path) is null) continue;
-            yield return new(inner.Path, ReferenceEquals(inner, record)
-                ? $"The umbrella project '{umbrella.Name}' already writes skills into this folder. Remove this separate project (keep its files) and choose skills on the umbrella, so the copies are not managed twice."
-                : $"'{inner.Name}' is also registered as its own project inside this umbrella. Remove that separate project (keep its files), so the copies are not managed twice.");
+            if (WritesInto(other, record)) yield return (other, "umbrella");
+            else if (WritesInto(record, other)) yield return (other, "subfolder_project");
         }
     }
+
+    private sealed record SharedFiles(Dictionary<string, string> Owned, HashSet<string> Wanted)
+    {
+        /// <summary>The file on disk is exactly what a neighbouring project wrote, so it is SkillHub's and may be replaced.</summary>
+        public bool IsTheirs(string path, string hash) => Owned.TryGetValue(Path.GetFullPath(path), out var theirs) && theirs == hash;
+    }
+
+    /// <summary>The files neighbouring projects own (with the hash they wrote) and the files they currently want, by full path.</summary>
+    private SharedFiles NeighbourFiles(WorkspaceRecord record)
+    {
+        var owned = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var wanted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (other, _) in Neighbours(record))
+        {
+            if (!Directory.Exists(other.Path)) continue;
+            foreach (var (relative, hash) in other.Owned)
+                owned[Path.GetFullPath(SkillPaths.Resolve(other.Path, relative))] = hash;
+            foreach (var relative in ExpandUmbrella(other, DesiredFiles(other, [])).Keys)
+                wanted.Add(Path.GetFullPath(SkillPaths.Resolve(other.Path, relative)));
+        }
+        return new SharedFiles(owned, wanted);
+    }
+
+    /// <summary>
+    /// The tag of an umbrella's exclude block in one of its subfolders, so it never shares markers with the block of a
+    /// project registered in that subfolder (each would erase the other's entries). Only umbrella copies live in subfolders
+    /// (also right after umbrella mode was turned off, when those blocks are cleared). Null for a project's own folder.
+    /// </summary>
+    private static string? ExcludeOwner(WorkspaceRecord record, string folder) =>
+        !SamePath(folder, record.Path) ? "umbrella " + Path.GetFileName(Full(record.Path)) : null;
 
     /// <summary>The umbrella child a project-relative path belongs to, or null for a path in the project folder itself
     /// (those start with a tool folder such as <c>.claude</c>; umbrella children never start with a dot).</summary>
@@ -678,9 +763,10 @@ public sealed partial class WorkspaceService : IDisposable
         var children = umbrella && exists ? UmbrellaChildren(record.Path) : null;
         var git = exists && (GitExclude.FindRepository(record.Path) is not null ||
             children is not null && children.Any(child => IsGitRoot(Path.Combine(record.Path, child))));
+        var shared = Neighbours(record).Select(item => new SharedProject(item.Other.Id, item.Other.Name, item.Other.Path, item.Relation, item.Other.Skills)).ToList();
         return new WorkspaceStatus(record.Id, record.Name, record.Path, exists, record.Skills, record.Targets,
             record.Owned.Count, record.LastSyncedAt, issues, missing, record.KeepLocal != false,
-            git, alsoGlobal, off, umbrella, children);
+            git, alsoGlobal, off, umbrella, children, shared.Count > 0 ? shared : null);
     }
 
     private string RecordPath(string id)
@@ -773,16 +859,21 @@ public static class GitExclude
 
     /// <summary>The marker lines of one project's block. A project in a subfolder of the repository gets its own block,
     /// so several SkillHub projects inside one repository (a monorepo, an umbrella repo) never erase each other's entries.</summary>
-    public static (string Begin, string End) MarkersFor(string prefix) =>
-        prefix.Length == 0 ? (Begin, End) : (Begin + " /" + prefix.TrimEnd('/'), End + " /" + prefix.TrimEnd('/'));
+    public static (string Begin, string End) MarkersFor(string prefix, string? owner = null)
+    {
+        var suffix = (prefix.Length == 0 ? string.Empty : " /" + prefix.TrimEnd('/')) + (string.IsNullOrEmpty(owner) ? string.Empty : " [" + owner + "]");
+        return (Begin + suffix, End + suffix);
+    }
 
     /// <summary>Replaces this project's block with <paramref name="entries"/>; an empty list removes it. Outside Git: nothing to do.</summary>
-    public static void Write(string projectFolder, IReadOnlyList<string> entries)
+    /// <param name="owner">Tags the block when the folder can hold several SkillHub blocks for the same path, as an umbrella's
+    /// block next to the block of a project registered in that subfolder.</param>
+    public static void Write(string projectFolder, IReadOnlyList<string> entries, string? owner = null)
     {
         if (FindRepository(projectFolder) is not { } repository) return;
         var prefix = Path.GetRelativePath(repository.Root, Path.GetFullPath(projectFolder)).Replace('\\', '/');
         prefix = prefix == "." ? string.Empty : prefix.TrimEnd('/') + "/";
-        var (begin, end) = MarkersFor(prefix);
+        var (begin, end) = MarkersFor(prefix, owner);
         var existing = File.Exists(repository.ExcludePath) ? File.ReadAllText(repository.ExcludePath) : string.Empty;
         var kept = new List<string>();
         List<string>? block = null;
@@ -800,7 +891,7 @@ public static class GitExclude
             if (!line.StartsWith(End, StringComparison.Ordinal)) continue;
             // A block written before per-project markers (1.5.x) belongs to this project when all its entries do.
             var body = block.Skip(1).Take(block.Count - 2).Where(entry => entry.Length > 0).ToList();
-            var legacyOurs = block[0] == Begin && prefix.Length > 0 && body.Count > 0 &&
+            var legacyOurs = owner is null && block[0] == Begin && prefix.Length > 0 && body.Count > 0 &&
                 body.All(entry => entry.StartsWith("/" + prefix, StringComparison.OrdinalIgnoreCase));
             if (!blockIsOurs && !legacyOurs) kept.AddRange(block);
             block = null;

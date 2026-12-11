@@ -79,14 +79,28 @@ public sealed class RepositoryIndexerTests : IDisposable
             or "packages/cli/test/fixtures/README.md");
         Assert.All(index.Documents, document => Assert.Matches(@"\.(md|mdc|markdown)$", document.Path.ToLowerInvariant()));
 
+        // Indexing stores the documents and root files only; companion files stay out of the cache until they are opened.
+        Assert.NotNull(indexer.TryReadCachedText(index, "skills/pdf/SKILL.md"));
+        Assert.NotNull(indexer.TryReadCachedText(index, "LICENSE"));
+        foreach (var companion in new[] { "skills/pdf/forms.md", "skills/pdf/reference.md", "skills/pdf/scripts/run.py", "skills/pdf/rules/_sections.md" })
+            Assert.Null(indexer.TryReadCachedText(index, companion));
+        Assert.True(index.Files["skills/pdf/forms.md"].Text);
+        Assert.False(index.Files["skills/pdf/logo.png"].Text);
+
         // A second process reuses the SHA-keyed disk cache without any network access.
         using var offline = new Fixture();
         var cached = await new RepositoryIndexer(new HttpClient(offline), _root).GetIndexAsync("fixture", "repo", Commit, CancellationToken.None);
         Assert.Empty(offline.Requests);
         Assert.Equal(index.Documents.Count, cached.Documents.Count);
-        Assert.Equal("Forms body.", await new RepositoryIndexer(new HttpClient(offline), _root)
-            .ReadTextAsync(cached, "skills/pdf/forms.md", CancellationToken.None));
-        Assert.Empty(offline.Requests);
+        // A companion file is downloaded once on first read (lazy), then served from the cache.
+        var reader = new RepositoryIndexer(new HttpClient(offline), _root);
+        Assert.Equal("Forms body.", await reader.ReadTextAsync(cached, "skills/pdf/forms.md", CancellationToken.None));
+        Assert.Single(offline.Requests, uri => uri.Host == "raw.githubusercontent.com");
+        Assert.Equal("Forms body.", await reader.ReadTextAsync(cached, "skills/pdf/forms.md", CancellationToken.None));
+        await reader.WarmFilesAsync(cached, ["skills/pdf/forms.md", "skills/pdf/reference.md", "skills/pdf/logo.png"], CancellationToken.None);
+        Assert.Equal(2, offline.Requests.Count(uri => uri.Host == "raw.githubusercontent.com"));
+        Assert.True(reader.IsIndexReady("fixture", "repo", Commit));
+        Assert.Equal(Commit, reader.LatestCachedIndex("fixture", "repo")!.Sha);
     }
 
     [Fact]
@@ -264,6 +278,9 @@ public sealed class RepositoryIndexerTests : IDisposable
             var path = Uri.UnescapeDataString(uri.AbsolutePath);
             if (uri.Host == "codeload.github.com" && path == $"/fixture/repo/tar.gz/{Commit}")
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Tarball()) });
+            if (uri.Host == "raw.githubusercontent.com" && path.StartsWith($"/fixture/repo/{Commit}/", StringComparison.Ordinal) &&
+                Repository.TryGetValue(path[$"/fixture/repo/{Commit}/".Length..], out var raw))
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(raw) });
             if (uri.Host == "skills.sh" && path == "/api/search")
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new
                 {

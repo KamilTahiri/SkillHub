@@ -18,7 +18,11 @@ public sealed partial class SkillImporterService
         CancellationToken ct = default) =>
         (await BrowseRepositoryAsync(repoInput, filterQuery, ct).ConfigureAwait(false)).Skills;
 
-    public async Task<CommunityBrowseResult> BrowseRepositoryAsync(string repoInput, string? filterQuery = null, CancellationToken ct = default)
+    public Task<CommunityBrowseResult> BrowseRepositoryAsync(string repoInput, string? filterQuery = null, CancellationToken ct = default) =>
+        BrowseRepositoryAsync(repoInput, filterQuery, allowStale: false, ct);
+
+    /// <param name="allowStale">Search only: answer from the last index of an earlier commit while the newer one builds in the background.</param>
+    private async Task<CommunityBrowseResult> BrowseRepositoryAsync(string repoInput, string? filterQuery, bool allowStale, CancellationToken ct)
     {
         if (string.Equals(repoInput, "local/catalog", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(repoInput, "local", StringComparison.OrdinalIgnoreCase))
@@ -49,7 +53,15 @@ public sealed partial class SkillImporterService
         var cleaned = NormalizeCliAndSkillsShInput(repoInput, out var skillFilter);
         var (owner, repo, sha, hint) = await ResolveSelectionAsync(new SkillImportSelection(Source: cleaned), ct).ConfigureAwait(false);
         var fullRepo = $"{owner}/{repo}";
-        var index = await _indexer.GetIndexAsync(owner, repo, sha, ct).ConfigureAwait(false);
+        RepositoryIndex index;
+        if (allowStale && !_indexer.IsIndexReady(owner, repo, sha) && _indexer.LatestCachedIndex(owner, repo) is { } stale)
+        {
+            // The repository moved on since it was last indexed: search the previous commit now, refresh in the background.
+            _ = _indexer.GetIndexAsync(owner, repo, sha, CancellationToken.None).ContinueWith(task => _ = task.Exception, TaskScheduler.Default);
+            index = stale;
+            sha = stale.Sha;
+        }
+        else index = await _indexer.GetIndexAsync(owner, repo, sha, ct).ConfigureAwait(false);
         // Skills first, then commands, rules and agents; documentation last.
         var rows = index.Documents.Select(document => Summarize(fullRepo, sha, document))
             .OrderBy(row => GroupOrder(row.Group)).ThenBy(row => row.Path, StringComparer.OrdinalIgnoreCase).ToList();
@@ -84,6 +96,22 @@ public sealed partial class SkillImporterService
         var info = new CommunityRepositoryInfo(fullRepo, sha, index.Mode, index.ReadmePath, index.ReadmeExcerpt, index.LicensePath,
             counts, index.Truncated, pinned, $"https://github.com/{fullRepo}", stars);
         return new(visible.Select(row => row with { Stars = stars }).ToList(), info);
+    }
+
+    /// <summary>
+    /// One page of the live skills.sh directory: the search API returns up to <see cref="SkillsShDirectory.MaxResults"/>
+    /// matches in one cached call, and only the requested page is enriched with GitHub stars. Nothing is indexed locally.
+    /// </summary>
+    public async Task<CommunityPage> SearchSkillsShPageAsync(string? query, int offset, int limit, CancellationToken ct = default)
+    {
+        var q = query?.Trim() ?? string.Empty;
+        var entries = q.Length < 2
+            ? await _skillsSh.PopularAsync(ct).ConfigureAwait(false)
+            : await _skillsSh.SearchAsync(q, SkillsShDirectory.MaxResults, ct).ConfigureAwait(false);
+        offset = Math.Clamp(offset, 0, entries.Count);
+        limit = Math.Clamp(limit, 1, 100);
+        var page = entries.Skip(offset).Take(limit).Select(FromSkillsSh).ToList();
+        return new CommunityPage(await WithStarsAsync(page, ct: ct).ConfigureAwait(false), offset, entries.Count);
     }
 
     /// <summary>
@@ -201,7 +229,7 @@ public sealed partial class SkillImporterService
         {
             try
             {
-                var browse = BrowseRepositoryAsync(source, q, ct);
+                var browse = BrowseRepositoryAsync(source, q, allowStale: true, ct);
                 // A repository that is being indexed for the first time keeps indexing in the background.
                 // The search answers with what is ready instead of waiting for a large download.
                 if (source != "local/catalog" && await Task.WhenAny(browse, Task.Delay(SearchIndexWait, ct)).ConfigureAwait(false) != browse)
@@ -259,6 +287,8 @@ public sealed partial class SkillImporterService
         var index = await _indexer.GetIndexAsync(owner, repo, sha, ct).ConfigureAwait(false);
         var document = SelectDocument(index, path);
         var raw = await _indexer.ReadTextAsync(index, document.Path, ct).ConfigureAwait(false);
+        // Companion files are not stored while indexing and not fetched here either (Explore prefetches previews of the
+        // first rows): each one downloads when the user opens its tab (preview-file), and an import fetches them in parallel.
         var model = ParseMarkdownToSkillModel(raw, SkillDocumentClassifier.FallbackName(repo, document.Path), $"GitHub ({fullRepo})");
         var existingName = _engine.FindImportedSkill(fullRepo, document.Path);
         var nameExists = ImportNameExists(model.Name);

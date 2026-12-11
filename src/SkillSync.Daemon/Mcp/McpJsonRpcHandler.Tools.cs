@@ -18,6 +18,7 @@ public sealed partial class McpJsonRpcHandler
         var includeDisabled = args["include_disabled"]?.GetValue<bool>() ?? true;
 
         var scope = args["scope"]?.GetValue<string>() is { Length: > 0 } requested ? CanonicalSkillModel.NormalizeScope(requested) : null;
+        var projectNames = Workspaces.ProjectNamesBySkill();
         var skills = _syncEngine.ListSkills(query, tag, includeDisabled, category)
             .Where(s => scope is null || !s.IsCatalogOnly && s.Scope == scope)
             .Select(s => new
@@ -34,6 +35,7 @@ public sealed partial class McpJsonRpcHandler
                 tags = s.Tags,
                 scope = s.Scope,
                 import_source = s.ImportSource,
+                projects = projectNames.GetValueOrDefault(s.IsCatalogOnly ? s.CatalogId ?? s.Name : s.Name),
                 always_loaded_tokens = ContextBudget.SkillTokens(s),
                 enabled_providers = new
                 {

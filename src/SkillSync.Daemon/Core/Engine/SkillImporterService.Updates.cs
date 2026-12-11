@@ -44,6 +44,8 @@ public sealed partial class SkillImporterService
         var model = ParseMarkdownToSkillModel(raw, SkillDocumentClassifier.FallbackName(index.Repo, document.Path), $"GitHub ({index.Owner}/{index.Repo})");
         var skipped = document.ExcludedFiles.Select(file => $"{file} · binary or too large").ToList();
         var prefix = RepositoryIndexer.SkillDirectoryPrefix(document.Path);
+        // Companion files are not stored while indexing: download the missing ones in parallel first.
+        await _indexer.WarmFilesAsync(index, document.Files.Select(relative => prefix + relative), ct).ConfigureAwait(false);
         foreach (var relative in document.Files)
         {
             try

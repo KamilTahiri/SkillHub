@@ -55,7 +55,7 @@ try {
   const searchRows = search.skills ?? search.results ?? [];
   check(searchRows.every(row => !/\.(py|sh|ps1|js|ts)$/i.test(row.path)), `keyword search "python": ${searchRows.length} rows, no script files`);
 
-  // 2. react-best-practices keeps its rules/*.md and AGENTS.md companion files.
+  // 2. react-best-practices keeps its rules/*.md and root reference document (AGENTS.md, now REFERENCE.md upstream) as companion files.
   const plan = await tool('prepare_skill_import', { repo: 'vercel-labs/agent-skills', path: 'skills/react-best-practices/SKILL.md' });
   const files = Object.keys(plan.supporting_files ?? plan.supportingFiles ?? {});
   const rules = files.filter(path => path.startsWith('rules/'));
@@ -63,8 +63,8 @@ try {
   console.log(`react-best-practices @ ${plan.revision?.slice(0, 7)}: ${files.length} supporting files, ${rules.length} in rules/, ${skipped.length} skipped`);
   console.log('  sample: ' + files.slice(0, 6).join(', '));
   check(rules.length >= 70, `rules/*.md included (${rules.length})`);
-  check(files.includes('AGENTS.md'), 'AGENTS.md included');
-  check(!skipped.some(item => /^rules\/|^AGENTS\.md/.test(item)), 'no rules/ or AGENTS.md file is reported as not imported');
+  check(['AGENTS.md', 'REFERENCE.md'].some(name => files.includes(name)), 'root reference document (AGENTS.md or REFERENCE.md) included');
+  check(!skipped.some(item => /^rules\/|^(AGENTS|REFERENCE)\.md/.test(item)), 'no rules/ or AGENTS.md file is reported as not imported');
   check((plan.supporting_files ?? {})['rules/async-parallel.md']?.length > 0, 'rules/async-parallel.md has readable content');
 
   // 3. Script review on a bundle that ships Python scripts (anthropics/skills pdf).

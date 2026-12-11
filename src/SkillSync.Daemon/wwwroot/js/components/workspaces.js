@@ -2,7 +2,7 @@ import { api } from '../api.js';
 import { Latest, skillKey } from '../state.js';
 import { icon } from '../icons.js';
 import { h, button, heading, field, modal, busy, notify, errorText, confirmAction, copy, fill, relativeTime } from '../ui.js';
-import { applyScope, scopeBadge } from './libraryHealth.js';
+import { applyScope } from './libraryHealth.js';
 import { appearanceFor, skillBadge } from '../skillBadge.js';
 
 /**
@@ -69,40 +69,93 @@ export function createWorkspaces(root, app) {
     let keepLocal = workspace.keep_local !== false;
     let umbrella = workspace.umbrella === true;
     const isGlobal = skill => (skill.always_loaded_tokens ?? 0) > 0;
-    const search = h('input', { class: 'input', type: 'search', placeholder: 'Filter skills', 'aria-label': 'Filter skills for ' + workspace.name });
+    const saved = new Set(workspace.skills);
+    const search = h('input', { class: 'input', type: 'search', placeholder: 'Search the library', 'aria-label': 'Search skills to add to ' + workspace.name });
+    const scopeFilter = h('select', { class: 'select', 'aria-label': 'Filter by scope', 'data-scope-filter': '' },
+      [['', 'Any scope'], ['project', 'Project-only'], ['off', 'Off'], ['global', 'Global'], ['template', 'Built-in templates']]
+        .map(([value, label]) => h('option', { value }, label)));
     const count = h('span', { class: 'muted workspace-count' });
-    const skillList = h('ul', { class: 'workspace-skills' });
+    const activeList = h('ul', { class: 'workspace-skills workspace-active', 'data-active-skills': '' });
+    const availableList = h('ul', { class: 'workspace-skills workspace-available', 'data-available-skills': '' });
+    const availableCount = h('span', { class: 'muted' });
+    // Skills an umbrella above this folder already writes here: shown for context, managed on the umbrella.
+    const fromUmbrella = (workspace.shared_with ?? []).filter(item => item.relation === 'umbrella');
+    const subprojects = (workspace.shared_with ?? []).filter(item => item.relation === 'subfolder_project');
     const dirty = () => {
       const changed = [...chosen].sort().join() !== [...workspace.skills].sort().join() || [...targets].sort().join() !== [...workspace.targets].sort().join() ||
         keepLocal !== (workspace.keep_local !== false) || umbrella !== (workspace.umbrella === true);
       save.disabled = !changed;
       bulk?.refresh();
-      count.textContent = chosen.size + (chosen.size === 1 ? ' skill selected' : ' skills selected');
+      const pending = [...chosen].filter(key => !saved.has(key)).length + [...saved].filter(key => !chosen.has(key)).length;
+      count.textContent = chosen.size + (chosen.size === 1 ? ' skill' : ' skills') +
+        (pending ? ' · ' + pending + (pending === 1 ? ' unsaved change' : ' unsaved changes') : '');
     };
-    function renderSkills() {
-      const query = search.value.trim().toLowerCase();
-      const visible = library.filter(skill => !query || (skill.title + ' ' + skill.name + ' ' + (skill.description ?? '')).toLowerCase().includes(query));
-      skillList.replaceChildren(...visible.map(skill => h('li', {},
+    const scopeOf = skill => skill.is_catalog_only ? 'template' : skill.scope ?? 'global';
+    const SCOPE_TEXT = { global: 'Global', project: 'Project-only', off: 'Off', template: 'Built-in template' };
+    const SCOPE_TITLE = {
+      global: 'Already synced to every AI tool’s global folder and loaded in every chat. Adding it here duplicates it.',
+      project: 'Only written into projects that choose it. Costs nothing in other chats.',
+      off: 'Turned off: SkillHub does not write it anywhere until it is set to Project-only or Global.',
+      template: 'A built-in starter. Adding it here writes a copy into this project only.'
+    };
+    const scopeChip = skill => h('span', { class: 'scope-badge', 'data-scope': scopeOf(skill), title: SCOPE_TITLE[scopeOf(skill)] }, SCOPE_TEXT[scopeOf(skill)]);
+    const toggle = (key, on) => { if (on) chosen.add(key); else chosen.delete(key); renderSkills(); dirty(); };
+    function skillRow(skill, active) {
+      const key = skillKey(skill);
+      const isNew = active && chosen.has(key) && !saved.has(key);
+      const leaving = active && !chosen.has(key);
+      return h('li', { class: 'workspace-row' + (leaving ? ' is-leaving' : ''), 'data-row-skill': key },
         h('label', { class: 'workspace-skill' },
-          h('input', { type: 'checkbox', checked: chosen.has(skillKey(skill)), 'data-skill': skillKey(skill),
-            onchange: event => { if (event.target.checked) chosen.add(skillKey(skill)); else chosen.delete(skillKey(skill)); dirty(); } }),
+          h('input', { type: 'checkbox', checked: chosen.has(key), 'data-skill': key, onchange: event => toggle(key, event.target.checked) }),
           skillBadge(skill, appearanceFor(skill, app.snapshot.appearance), { className: 'small' }),
           h('span', { class: 'workspace-skill-text' }, h('strong', {}, skill.title || skill.name,
             skill.is_catalog_only && h('small', { class: 'muted' }, ' · ' + (skill.origin_provider || 'Built-in'))),
             h('small', { class: 'muted' }, skill.description ?? ''))),
-        flags(skill))));
-      for (const missing of workspace.missing_skills) if (!query) skillList.append(h('li', { class: 'warning' }, missing + ' is no longer in your library.'));
-      // Chosen skills first, so a project's set is visible without scrolling.
-      skillList.replaceChildren(...[...skillList.children].sort((a, b) => Number(Boolean(b.querySelector('input:checked'))) - Number(Boolean(a.querySelector('input:checked')))));
+        h('div', { class: 'workspace-row-meta' }, scopeChip(skill),
+          isNew && h('span', { class: 'state-badge', 'data-state': 'new' }, 'New · Save & sync to apply'),
+          leaving && h('span', { class: 'state-badge', 'data-state': 'leaving' }, 'Will be removed'),
+          active && flags(skill),
+          active && !leaving && button([icon('close'), 'Remove'], () => toggle(key, false), 'small quiet workspace-remove',
+            { 'aria-label': 'Remove ' + (skill.title || skill.name) + ' from ' + workspace.name, 'data-remove-skill': key }),
+          leaving && button('Keep', () => toggle(key, true), 'small quiet', { 'data-keep-skill': key }),
+          !active && button([icon('plus'), 'Add'], () => toggle(key, true), 'small workspace-add-button',
+            { 'aria-label': 'Add ' + (skill.title || skill.name) + ' to ' + workspace.name, 'data-add-skill': key })));
+    }
+    function renderSkills() {
+      const byKey = new Map(library.map(skill => [skillKey(skill), skill]));
+      const activeKeys = [...new Set([...saved, ...chosen])];
+      const active = activeKeys.map(key => byKey.get(key)).filter(Boolean)
+        .sort((a, b) => (a.title || a.name).localeCompare(b.title || b.name));
+      const inherited = fromUmbrella.flatMap(parent => parent.skills.filter(key => !chosen.has(key)).map(key => ({ key, parent, skill: byKey.get(key) })));
+      activeList.replaceChildren(
+        ...active.map(skill => skillRow(skill, true)),
+        ...workspace.missing_skills.map(missing => h('li', { class: 'warning' }, missing + ' is no longer in your library.')),
+        ...inherited.map(({ key, parent, skill }) => h('li', { class: 'workspace-row is-inherited', 'data-inherited-skill': key },
+          h('div', { class: 'workspace-skill' }, h('span', { class: 'inherited-mark', 'aria-hidden': 'true' }, icon('projects')),
+            skill ? skillBadge(skill, appearanceFor(skill, app.snapshot.appearance), { className: 'small' }) : h('span'),
+            h('span', { class: 'workspace-skill-text' }, h('strong', {}, skill?.title || key), h('small', { class: 'muted' }, skill?.description ?? ''))),
+          h('div', { class: 'workspace-row-meta' }, h('span', { class: 'state-badge', 'data-state': 'inherited',
+            title: 'Written into this folder by the umbrella project ' + parent.name + '. Change it there.' }, 'From umbrella · ' + parent.name)))));
+      if (!activeList.children.length) activeList.append(h('li', { class: 'workspace-empty-note muted' },
+        'No skills in this project yet. Add some below, by name or a whole tag or source at once.'));
+      const query = search.value.trim().toLowerCase();
+      const wanted = scopeFilter.value;
+      const order = { project: 0, off: 1, template: 2, global: 3 };
+      const rest = library.filter(skill => !activeKeys.includes(skillKey(skill)));
+      const visible = rest.filter(skill => (!wanted || scopeOf(skill) === wanted) &&
+        (!query || (skill.title + ' ' + skill.name + ' ' + (skill.description ?? '') + ' ' + (skill.tags ?? []).join(' ')).toLowerCase().includes(query)))
+        .sort((a, b) => order[scopeOf(a)] - order[scopeOf(b)] || (a.title || a.name).localeCompare(b.title || b.name));
+      availableList.replaceChildren(...visible.map(skill => skillRow(skill, false)));
+      if (!visible.length) availableList.append(h('li', { class: 'workspace-empty-note muted' }, rest.length ? 'No skills match this search.' : 'Every library skill is already in this project.'));
+      availableCount.textContent = '(' + rest.length + ' in the library)';
     }
     // A skill chosen here that is also synced globally reaches the tools twice; offer the one-click fix.
     function flags(skill) {
       const key = skillKey(skill);
       const redundant = chosen.has(key) && !skill.is_catalog_only && isGlobal(skill);
       const off = chosen.has(key) && skill.scope === 'off';
-      const badge = scopeBadge(skill);
-      if (!redundant && !off && !badge) return null;
-      return h('div', { class: 'workspace-skill-flags' }, badge,
+      if (!redundant && !off) return null;
+      return h('div', { class: 'workspace-skill-flags' },
         redundant && h('span', { class: 'redundant-badge', 'data-redundant': skill.name,
           title: 'Also synced to the tools\u2019 global folders: the AI sees it twice and pays its description tokens in every chat.' }, 'Also global \u2014 redundant here'),
         redundant && button('Switch to Project-only', event => busy(event.currentTarget, async () => {
@@ -116,6 +169,7 @@ export function createWorkspaces(root, app) {
         }), 'small'));
     }
     search.addEventListener('input', renderSkills);
+    scopeFilter.addEventListener('change', renderSkills);
     renderSkills();
     const bulk = bulkPicker(library, chosen, () => { renderSkills(); dirty(); });
     const targetBoxes = h('div', { class: 'workspace-targets', role: 'group', 'aria-label': 'Project folders to write' },
@@ -134,6 +188,8 @@ export function createWorkspaces(root, app) {
       const next = await api.updateWorkspace(workspace.id, { skills: [...chosen], targets: [...targets], keep_local: keepLocal, umbrella });
       notify('Synced ' + next.skills.length + (next.skills.length === 1 ? ' skill' : ' skills') + ' to ' + next.name + '.', { tone: 'success' });
       await load(workspace.id);
+      // Library cards name the projects that use each Project-only skill.
+      app.refresh?.();
     }, error => feedback.replaceChildren(errorText(error.message))), 'primary');
     const sync = button([icon('sync'), 'Sync now'], () => busy(sync, async () => {
       await api.syncWorkspace(workspace.id);
@@ -151,6 +207,14 @@ export function createWorkspaces(root, app) {
         await load();
       }, error => feedback.replaceChildren(errorText(error.message)));
     }, 'quiet danger');
+    // The rest of the library, searchable, with each skill's scope so a Global skill is not attached twice by accident.
+    const addSection = h('details', { class: 'settings-group workspace-add', 'data-add-skills': '' },
+      h('summary', {}, h('span', { class: 'workspace-add-title' }, 'Add skills to this project'), ' ', availableCount),
+      h('div', { class: 'stack' }, bulk?.node ?? '',
+        h('div', { class: 'workspace-add-filters' }, search, scopeFilter),
+        h('small', { class: 'field-help' }, 'Project-only skills are listed first. Global skills already reach every chat, so adding them here duplicates them.'),
+        availableList));
+    addSection.open = workspace.skills.length === 0;
     dirty();
     return h('section', { class: 'workspace-detail', 'aria-label': workspace.name },
       h('header', { class: 'workspace-head' },
@@ -174,7 +238,13 @@ export function createWorkspaces(root, app) {
           ? (workspace.umbrella ? 'On: each subfolder that is a Git repository lists the generated folders in its own .git/info/exclude. ' : 'On: the generated folders stay out of git status and commits, which suits solo work. ') +
             'Off: commit them so everyone who clones the repository gets the skills.'
           : 'This folder is not a Git repository, so there is nothing to exclude.')),
-      h('div', { class: 'settings-group' }, h('div', { class: 'spread' }, h('h3', {}, 'Skills for this project'), count), bulk?.node ?? '', search, skillList),
+      h('div', { class: 'settings-group workspace-skill-group', 'data-active-group': '' },
+        h('div', { class: 'spread' }, h('h3', {}, 'Active in this project'), count),
+        subprojects.length > 0 && h('p', { class: 'field-help', 'data-subprojects': '' }, subprojects.map(item => item.name).join(', ') +
+          (subprojects.length === 1 ? ' is' : ' are') + ' also registered as ' + (subprojects.length === 1 ? 'a project' : 'projects') +
+          ' inside this umbrella. Their own skills merge with these in that folder; neither removes the other\u2019s copies.'),
+        activeList),
+      addSection,
       h('footer', { class: 'workspace-foot' }, feedback, save,
         h('small', { class: 'field-help' }, 'Edit skills in SkillHub; project copies update automatically. Copies edited inside the project are never overwritten.')));
   }

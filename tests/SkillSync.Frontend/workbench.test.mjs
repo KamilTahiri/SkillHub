@@ -49,7 +49,7 @@ const item = name => ({ slug: name.toLowerCase(), title: name, description: name
 async function fixtureServer() {
   let releaseSlow;
   const slowPreview = new Promise(resolve => { releaseSlow = resolve; });
-  const fixture = { appearance: {}, appearanceRequests: [], manyProviders: false, scopeRequests: [], triggerPrompts: [], learning: true, proposalApplied: null, updateApplied: false, onboarded: true, workspaces: [], workspaceUpdate: null, packUpload: null, packApply: null, releaseSlow, slowFinished: false, theme: 'dark', tray: true, startup: true, reviewed: null, applied: null, preparing: new Map(), prefetched: new Map(), events: null, reads: 0 };
+  const fixture = { appearance: {}, appearanceRequests: [], manyProviders: false, scopeRequests: [], triggerPrompts: [], learning: true, proposalApplied: null, updateApplied: false, onboarded: true, workspaces: [], workspaceUpdate: null, packUpload: null, packApply: null, releaseSlow, slowFinished: false, theme: 'dark', tray: true, startup: true, reviewed: null, applied: null, preparing: new Map(), prefetched: new Map(), skillsShPages: [], events: null, reads: 0 };
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     const send = (value, status = 200) => {
@@ -173,6 +173,15 @@ async function fixtureServer() {
       }
       if (route === '/skillpacks/pack1/apply') { fixture.packApply = data; return send({ imported: ['fixture-2'], replaced: [], skipped: [] }); }
       if (route === '/community/repos') return send({ repositories: [{ repo: 'featured/all', title: 'Featured' }] });
+      if (route === '/community/skills' && url.searchParams.get('repo') === 'skills.sh') {
+        // The live skills.sh directory, paged on the server: 95 matches, served in the requested slices.
+        const offset = Number(url.searchParams.get('offset') ?? 0);
+        const limit = Number(url.searchParams.get('limit') ?? 40);
+        fixture.skillsShPages.push(offset);
+        const all = Array.from({ length: 95 }, (_, index) => ({ slug: 'remote-' + index, title: 'Remote ' + index, repo: 'acme/remote' + index,
+          git_ref: 'HEAD', path: 'remote-' + index, source: 'skills.sh', description: '', installs: 1000 - index, files_known: false, group: 'skills' }));
+        return send({ skills: all.slice(offset, offset + limit), repository: null, pending_sources: [], offset, total: all.length });
+      }
       if (route === '/community/skills') return send({ skills: ['Slow', 'Fast', 'Broken',
         ...Array.from({ length: 70 }, (_, index) => 'Skill ' + index)].map(item),
         repository: { repo: 'fixture/repo', sha: 'f'.repeat(40), mode: 'tarball', readme_excerpt: '# Fixture\n\nFixture readme text.',
@@ -644,6 +653,17 @@ test('workbench at desktop and docked sizes, with keyboard, themes, Markdown and
       await wait('document.querySelector(".import-document")?.textContent.includes("The pinned supporting file.")');
       await click('.file-tab[data-path=""]');
       await wait('document.querySelector(".import-document")?.textContent.includes("Reviewed body")');
+      // Expand opens a full-window reader on the same file; it can switch bundle files and Esc returns to the preview.
+      await evaluate('document.querySelector("#explore-preview [data-control=expand-reader]").focus()');
+      await click('#explore-preview [data-control=expand-reader]');
+      await wait('document.querySelector("dialog.reader-dialog[open] .reader-body")?.textContent.includes("Reviewed body")', 'the reader did not open');
+      assert.ok(await evaluate('(() => { const r = document.querySelector("dialog.reader-dialog[open]").getBoundingClientRect(); return r.width >= innerWidth * 0.88 && r.height >= innerHeight * 0.88; })()'),
+        'the reader fills the window');
+      await evaluate('{ const picker = document.querySelector("dialog.reader-dialog[open] .reader-picker"); picker.value = "references/notes.md"; picker.dispatchEvent(new Event("change")); }');
+      await wait('document.querySelector("dialog.reader-dialog[open] .reader-body")?.textContent.includes("The pinned supporting file.")', 'the reader did not switch files');
+      await key('Escape');
+      await wait('!document.querySelector("dialog.reader-dialog")', 'Esc did not close the reader');
+      assert.equal(await evaluate('document.activeElement?.dataset.control'), 'expand-reader', 'focus returns to Expand');
       await textButton('+ Add this skill');
       await until(() => fixture.applied, 'No import request received');
       assert.equal(fixture.preparing.get('Fast/SKILL.md'), 'Fast-commit');
@@ -657,6 +677,19 @@ test('workbench at desktop and docked sizes, with keyboard, themes, Markdown and
       assert.equal(await evaluate('document.querySelector("#explore-preview [data-control=copy-npx]").title'), 'npx skills add fixture/repo --skill Fast');
       await evaluate('{ const pasted = document.querySelector("#explore-screen input[type=search]"); pasted.value = ""; pasted.dispatchEvent(new Event("input")); }');
       await wait('document.querySelector("#explore-preview .preview-empty") && document.querySelectorAll(".result-pick").length > 4 && !document.querySelector(".explore-results.is-stale")');
+      // All skills.sh: the live directory in pages of 40, with an honest "Showing X of Y" line and more on scroll.
+      await click('[data-mode="skills.sh"]');
+      await wait('document.querySelectorAll("#explore-screen .result-row").length === 40 && !document.querySelector(".explore-results.is-stale")', 'the first skills.sh page did not load');
+      assert.equal(await evaluate('document.querySelector("[data-mode=\'skills.sh\']").getAttribute("aria-pressed")'), 'true');
+      assert.equal(await evaluate('document.querySelector(".explore-count-text").textContent'), 'Showing 40 of 95 results from skills.sh — scroll to load more');
+      assert.equal(await evaluate('document.querySelector("#explore-screen .explore-toolbar select").closest(".field").hidden'), true, 'curated source picker is hidden');
+      await wait(`(() => { scrollTo(0, 1e6); const list = document.querySelector(".explore-results"); list.scrollTop = list.scrollHeight;
+        return document.querySelectorAll("#explore-screen .result-row").length === 95 && !document.querySelector(".load-more-sentinel"); })()`, 'skills.sh pages did not load on scroll');
+      assert.equal(await evaluate('document.querySelector(".explore-count-text").textContent'), '95 results from skills.sh');
+      assert.deepEqual(fixture.skillsShPages, [0, 40, 80]);
+      await click('[data-mode="curated"]');
+      await wait('document.querySelector(".repo-card") && !document.querySelector(".explore-results.is-stale")', 'curated sources did not come back');
+      await evaluate('scrollTo(0, 0)');
 
       await click('[data-route="settings"]');
       await textButton('Appearance & Startup');
@@ -789,6 +822,40 @@ test('workbench at desktop and docked sizes, with keyboard, themes, Markdown and
       assert.match(await evaluate('document.querySelector("dialog[open] .trigger-summary").textContent'), /Collision/);
       await evaluate('document.querySelector("dialog[open]").close()');
       await wait('!document.querySelector("dialog[open]")');
+      // "?" help next to both health tools: what it does and when to use it, inside the window, closed by Esc or a click away.
+      for (const [topic, what] of [['Run Library Audit', /1,024 characters/], ['Test triggers', /no tokens are spent/]]) {
+        const selector = '[data-help="' + topic + '"]';
+        await evaluate('document.querySelector(' + JSON.stringify(selector) + ').focus()');
+        await click(selector);
+        await wait('!document.querySelector(' + JSON.stringify(selector + ' + .help-popover') + ').hidden', topic + ' help did not open');
+        const help = await evaluate('(() => { const p = document.querySelector(' + JSON.stringify(selector + ' + .help-popover') + '); const r = p.getBoundingClientRect(); ' +
+          'return { text: p.textContent, inside: r.left >= 0 && r.right <= innerWidth + 0.5, expanded: document.querySelector(' + JSON.stringify(selector) + ').getAttribute("aria-expanded") }; })()');
+        assert.match(help.text, what);
+        assert.match(help.text, /When to use it/);
+        assert.ok(help.inside, topic + ' help runs past the window edge');
+        assert.equal(help.expanded, 'true');
+        await key('Escape');
+        await wait('document.querySelector(' + JSON.stringify(selector + ' + .help-popover') + ').hidden', topic + ' help did not close on Esc');
+        assert.equal(await evaluate('document.activeElement?.dataset.help'), topic);
+      }
+      await click('[data-help="Test triggers"]');
+      await evaluate('document.querySelector("#library-search").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))');
+      await wait('document.querySelector("[data-help=\'Test triggers\'] + .help-popover").hidden', 'a click elsewhere did not close the help');
+      // My Skills are cards, and Project-only skills name their projects.
+      assert.deepEqual(await evaluate(`(() => { const row = getComputedStyle(document.querySelector("#library-screen .library-row"));
+        return { border: row.borderTopStyle, gap: getComputedStyle(document.querySelector("#library-screen .results")).rowGap, filled: row.backgroundColor !== "rgba(0, 0, 0, 0)" }; })()`),
+        { border: 'solid', gap: '8px', filled: true });
+      assert.deepEqual(await evaluate(`import("/js/components/skillList.js").then(list => [
+        list.projectScopeBadge({ scope: "project", projects: ["Videogames", "SkillHub"] }).textContent,
+        list.projectScopeBadge({ scope: "project" }).textContent,
+        list.projectScopeBadge({ scope: "off" }).textContent,
+        list.projectScopeBadge({ scope: "global", projects: ["SkillHub"] })])`),
+        ['Project-only · Videogames, SkillHub', 'Project-only · Unassigned', 'Off', null]);
+      await click('[data-control="category-template"]');
+      await wait('document.querySelector("[data-template-note]")', 'the Built-in & Templates note is missing');
+      assert.match(await evaluate('document.querySelector("[data-template-note]").textContent'), /starter blueprints.*not synced/);
+      await click('[data-control="category-user"]');
+      await wait('!document.querySelector("[data-template-note]")');
 
       // Projects: add a folder, choose skills and targets, save.
       await click('[data-route="projects"]');
@@ -802,12 +869,21 @@ test('workbench at desktop and docked sizes, with keyboard, themes, Markdown and
       await evaluate('[...document.querySelectorAll("dialog[open] button")].find(b => b.textContent === "Add project").click()');
       await wait('document.querySelector(".workspace-detail h2")?.textContent === "demo-app"');
       assert.equal(await evaluate('document.querySelector(".workspace-foot .primary").disabled'), true);
+      // A new project lists no active skills and opens the "Add skills" section, which shows every skill's scope.
+      assert.equal(await evaluate('document.querySelector("[data-add-skills]").open'), true);
+      assert.match(await evaluate('document.querySelector("[data-active-skills]").textContent'), /No skills in this project yet/);
+      assert.equal(await evaluate('document.querySelector("[data-available-skills] [data-row-skill=fixture] .scope-badge").textContent'), 'Global');
       await click('.workspace-skill input[data-skill="fixture"]');
+      await wait('document.querySelector("[data-active-skills] [data-row-skill=fixture] [data-state=new]")', 'the chosen skill did not move to Active');
+      assert.equal(await evaluate('document.querySelector("[data-available-skills] [data-row-skill=fixture]")'), null);
       await click('.workspace-targets input[data-target="copilot"]');
       await click('.workspace-foot .primary');
       await until(() => fixture.workspaceUpdate, 'Workspace update was not sent');
       assert.deepEqual(fixture.workspaceUpdate, { skills: ['fixture'], targets: ['claude', 'codex', 'gemini', 'cursor', 'copilot'], keep_local: true, umbrella: false });
       await wait('document.querySelector(".workspace-detail")?.textContent.includes("5 files written")');
+      assert.ok(await evaluate('document.querySelector("[data-active-skills] [data-row-skill=fixture] [data-remove-skill=fixture]") && !document.querySelector("[data-active-skills] [data-state=new]")'),
+        'saved skills are active with a Remove action');
+      assert.equal(await evaluate('document.querySelector("[data-add-skills]").open'), false, 'Add skills collapses once the project has skills');
       // The chosen skill is also global: flagged, with a one-click switch to Project-only.
       await wait('document.querySelector(".workspace-skill-flags [data-redundant=fixture]")', 'Redundant badge missing');
       assert.match(await evaluate('document.querySelector("[data-redundant-summary]").textContent'), /1 skill is also synced globally/);

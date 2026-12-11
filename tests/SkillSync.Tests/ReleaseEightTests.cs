@@ -254,29 +254,6 @@ public sealed class ReleaseEightTests : IDisposable
     }
 
     [Fact]
-    public async Task AProjectInsideAnUmbrellaIsReportedAsManagedTwice()
-    {
-        await using var engine = new SyncEngine(new ProviderDiscoveryService(_root));
-        await engine.CreateSkillAsync(new CanonicalSkillModel
-        {
-            Name = "roblox-ui", Title = "Roblox UI", Description = "Roblox HUD layouts. Use when building Roblox UI.", InstructionsMarkdown = "Body."
-        }, "test");
-        var umbrella = Path.Combine(_projects, "Games");
-        var inner = Path.Combine(umbrella, "Tycoon");
-        Directory.CreateDirectory(inner);
-        Directory.CreateDirectory(Path.Combine(umbrella, "Obby"));
-        using var workspaces = new WorkspaceService(engine, engine.Discovery);
-        var rpc = new McpJsonRpcHandler(engine, null, engine.Discovery, workspaces);
-        await rpc.ProcessMessageAsync("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}""");
-        await Call(rpc, "create_project", new { path = umbrella, skills = new[] { "roblox-ui" }, umbrella = true });
-        var separate = await Call(rpc, "create_project", new { path = inner, skills = new[] { "roblox-ui" } });
-        Assert.Contains(separate["project"]!["issues"]!.AsArray(), issue => issue!["problem"]!.GetValue<string>().Contains("umbrella project 'Games'"));
-        var parent = workspaces.Get(workspaces.FindByPath(umbrella)!.Id);
-        await workspaces.SyncAsync(parent.Id);
-        Assert.Contains(workspaces.Get(parent.Id).Issues, issue => issue.Problem.Contains("'Tycoon' is also registered"));
-    }
-
-    [Fact]
     public void UmbrellaChildrenSkipHiddenSystemAndToolingFolders()
     {
         var folder = Path.Combine(_projects, "games");

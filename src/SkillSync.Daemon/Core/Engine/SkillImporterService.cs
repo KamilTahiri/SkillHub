@@ -64,6 +64,9 @@ public sealed record CommunityRepositoryInfo(
     [property: JsonPropertyName("url")] string Url,
     [property: JsonPropertyName("stars")] int? Stars = null);
 
+/// <summary>One page of a remote listing: the skills, where the page starts and how many results exist in total.</summary>
+public sealed record CommunityPage(IReadOnlyList<CommunitySkillSummary> Skills, int Offset, int Total);
+
 public sealed record CommunityBrowseResult(
     IReadOnlyList<CommunitySkillSummary> Skills,
     CommunityRepositoryInfo? Repository,

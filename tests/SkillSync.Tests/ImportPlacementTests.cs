@@ -221,7 +221,7 @@ public sealed class ImportPlacementTests : IDisposable
 
         var bootstrap = BootstrapManager.CreateBootstrapSkillModel(continuousLearning: false);
         var text = bootstrap.InstructionsMarkdown;
-        Assert.Equal("1.9.2", bootstrap.Version);
+        Assert.Equal("1.10.0", bootstrap.Version);
         Assert.Contains("11. **IMPORTS: PLACE THEM IN ONE CALL", text);
         Assert.Contains("`list_projects`", text);
         Assert.Contains("Do not ask first", text);

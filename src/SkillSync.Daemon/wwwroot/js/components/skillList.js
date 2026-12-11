@@ -3,7 +3,7 @@ import { COLLECTIONS, PROVIDERS, Latest, deployment, installedProviders, matches
 import { icon, PROVIDER_NAMES } from '../icons.js';
 import { highlighted } from '../markdown.js';
 import { appearanceFor, skillBadge } from '../skillBadge.js';
-import { h, button, field, select, modal, confirmAction, errorText, notify, busy, copy, bundleBadge, autoLoadMore, responsivePlaceholder, cappedList } from '../ui.js';
+import { h, button, field, select, modal, confirmAction, errorText, notify, busy, copy, bundleBadge, autoLoadMore, responsivePlaceholder, cappedList, helpButton } from '../ui.js';
 import { copySkillPrompt, reviewUpdate } from './skillInsights.js';
 import { createBudgetMeter, showLibraryAudit, showTriggerTester, scopeBadge, applyScope, SCOPES } from './libraryHealth.js';
 
@@ -114,8 +114,21 @@ export function createLibrary(root, app) {
   collectionView.addEventListener('animationend', () => collectionView.classList.remove('collection-enter'));
   const budget = createBudgetMeter(app);
   const healthRow = h('div', { class: 'library-health-row', role: 'group', 'aria-label': 'Library health' }, budget.element,
-    button([icon('check'), 'Run Library Audit'], () => showLibraryAudit(app), 'small', { id: 'library-audit' }),
-    button([icon('search'), 'Test triggers'], () => showTriggerTester(app), 'small', { id: 'trigger-tester' }));
+    h('span', { class: 'health-action' },
+      button([icon('check'), 'Run Library Audit'], () => showLibraryAudit(app), 'small', { id: 'library-audit' }),
+      helpButton('Run Library Audit', {
+        what: 'Checks your whole library without calling any AI: skills whose triggers overlap so an agent cannot tell them apart, ' +
+          'descriptions that summarize the rules instead of saying when to load the skill, descriptions over 1,024 characters ' +
+          '(some tools cut them off), files a skill links to that are missing, and how many tokens your global skills add to every chat.',
+        when: 'After importing or creating skills, after big edits, or when the context budget turns amber or red.'
+      })),
+    h('span', { class: 'health-action' },
+      button([icon('search'), 'Test triggers'], () => showTriggerTester(app), 'small', { id: 'trigger-tester' }),
+      helpButton('Test triggers', {
+        what: 'Type a prompt you would give an AI, and SkillHub shows which skills an agent would most likely load for it, ranked by how ' +
+          'well their descriptions match. It is a local simulation: no AI runs and no tokens are spent.',
+        when: 'When an agent picks the wrong skill or ignores the right one, and after rewriting a description, to check it now triggers as intended.'
+      })));
   root.append(h('div', { class: 'stack library-body' }, count,
     h('div', { class: 'library-search-row', role: 'search', 'aria-label': 'Library' },
       h('div', { class: 'search-field' }, search), filtersButton, sorter, densityButton,
@@ -331,7 +344,7 @@ export function createLibrary(root, app) {
           h('span', { class: 'result-description' }, highlighted(skill.instruction_match ?? skill.description ?? '', query)),
           h('span', { class: 'result-files' }, bundleBadge(skill.file_count ?? Object.keys(skill.supporting_files ?? {}).length,
             { paths: skill.supporting_paths ?? Object.keys(skill.supporting_files ?? {}) })),
-          !syncView && h('span', { class: 'chips' }, builtInBadge(skill), scopeBadge(skill), origin && !['My Skill', 'Personal', 'SkillHub'].includes(origin) &&
+          !syncView && h('span', { class: 'chips' }, builtInBadge(skill), projectScopeBadge(skill), tokenChip(skill), origin && !['My Skill', 'Personal', 'SkillHub'].includes(origin) &&
             h('span', { class: 'result-meta', title: origin }, origin),
             tags.slice(0, 2).map(tag => h('span', { class: 'chip' }, '#' + tag)),
             tags.length > 2 && h('span', { class: 'chip', title: tags.slice(2).join(', ') }, '+' + (tags.length - 2))));
@@ -377,8 +390,11 @@ export function createLibrary(root, app) {
           { title: update.repo + ' has a newer version', 'aria-label': 'Review the upstream update for ' + (skill.title || skill.name) });
         return h('li', { class: 'result-row library-row' }, row, h('div', { class: 'library-row-status' }, updateBadge, providers, exceptions), quick);
       };
-      const list = h('ul', { class: 'results' }, ordered.slice(0, limit).map(libraryRow));
-      results.replaceChildren(list);
+      const list = h('ul', { class: 'results library-cards' }, ordered.slice(0, limit).map(libraryRow));
+      // Templates stay out of provider sync (they would cost context in every chat): say so once above the list.
+      const templateNote = collection === 'template' && !allScope && h('p', { class: 'collection-note', 'data-template-note': '' }, icon('info'),
+        'Templates are starter blueprints: they are not synced to your AI tools until you add one to My Skills (Clone) or turn on its sync.');
+      results.replaceChildren(...[templateNote, list].filter(Boolean));
       // More rows load automatically as the list scrolls; the sentinel button keeps this reachable by keyboard.
       autoLoadMore(results, visible.length, () => limit, more => {
         const index = limit;
@@ -475,6 +491,27 @@ function showTagManager(app, initialTags, onUsage) {
   }
   render(initialTags);
   const manager = modal('Manage tags', body);
+}
+
+/**
+ * Scope label for a library card: "Project-only · Videogames, SkillHub" names the projects that chose the skill
+ * ("Unassigned" when none has yet), and "Off" for skills that are not delivered anywhere. Global skills need no label.
+ */
+export function projectScopeBadge(skill) {
+  if (skill.is_catalog_only || !skill.scope || skill.scope === 'global') return null;
+  if (skill.scope === 'off') return scopeBadge(skill);
+  const projects = skill.projects ?? [];
+  const names = projects.length ? projects.join(', ') : 'Unassigned';
+  return h('span', { class: 'scope-badge project-scope-badge', 'data-scope': 'project', 'data-project-scope': '', 'data-unassigned': projects.length ? null : '',
+    title: projects.length ? 'Only written into ' + (projects.length === 1 ? 'the project ' : 'the projects ') + names + '. Costs nothing in other chats.'
+      : 'Project-only, but no project uses it yet. Add it to a project in the Projects tab.' }, 'Project-only · ' + names);
+}
+
+/** Always-loaded cost of a global skill: its description is in every chat. */
+function tokenChip(skill) {
+  const tokens = skill.always_loaded_tokens ?? 0;
+  if (tokens <= 0 || isBuiltInProtocol(skill)) return null;
+  return h('span', { class: 'chip token-chip', title: 'Its description is loaded into every chat' }, '~' + tokens + ' tokens / chat');
 }
 
 /** "Built-in" chip and always-loaded token cost for SkillHub's own protocol skill (read-only, updated with SkillHub releases). */

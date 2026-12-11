@@ -217,19 +217,29 @@ public sealed class WaveOneTests : IDisposable
             HttpResponseMessage Ok(HttpContent content) => new(HttpStatusCode.OK) { Content = content };
             if (path == "/repos/fixture/repo/commits/HEAD")
                 return Task.FromResult(Ok(new StringContent(JsonSerializer.Serialize(new { sha = CommitB }))));
-            if (uri.Host == "codeload.github.com" && path == $"/fixture/repo/tar.gz/{CommitA}")
-                return Task.FromResult(Ok(new ByteArrayContent(Tarball(CommitA, new()
+            var commits = new Dictionary<string, Dictionary<string, string>>
+            {
+                [CommitA] = new()
                 {
                     ["skills/lint/SKILL.md"] = "---\nname: lint\ndescription: Lints code. Use when asked to lint.\n---\nOld rule.\n",
                     ["skills/lint/rules/base.md"] = "Base."
-                }))));
-            if (uri.Host == "codeload.github.com" && path == $"/fixture/repo/tar.gz/{CommitB}")
-                return Task.FromResult(Ok(new ByteArrayContent(Tarball(CommitB, new()
+                },
+                [CommitB] = new()
                 {
                     ["skills/lint/SKILL.md"] = "---\nname: lint\ndescription: Lints code. Use when asked to lint.\n---\nNew rule.\n",
                     ["skills/lint/rules/base.md"] = "Base.",
                     ["skills/lint/rules/new.md"] = "Brand new."
-                }))));
+                }
+            };
+            foreach (var (commit, files) in commits)
+            {
+                if (uri.Host == "codeload.github.com" && path == $"/fixture/repo/tar.gz/{commit}")
+                    return Task.FromResult(Ok(new ByteArrayContent(Tarball(commit, files))));
+                // Companion files are downloaded on demand (lazy), not stored while indexing.
+                if (uri.Host == "raw.githubusercontent.com" && path.StartsWith($"/fixture/repo/{commit}/", StringComparison.Ordinal) &&
+                    files.TryGetValue(path[$"/fixture/repo/{commit}/".Length..], out var raw))
+                    return Task.FromResult(Ok(new StringContent(raw)));
+            }
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
         }
     }

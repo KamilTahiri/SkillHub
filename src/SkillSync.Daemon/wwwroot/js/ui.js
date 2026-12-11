@@ -1,3 +1,5 @@
+import { icon } from './icons.js';
+
 export function h(tag, attributes = {}, ...children) {
   const element = document.createElement(tag);
   for (const [key, value] of Object.entries(attributes)) {
@@ -72,11 +74,27 @@ export function autoLoadMore(container, total, shown, append, list, noun = 'resu
   const more = h('button', { type: 'button', class: 'btn quiet load-more' }, label());
   const sentinel = h('div', { class: 'load-more-sentinel' }, more);
   let observer;
-  const load = focus => {
-    if (remaining() <= 0) return;
-    const index = append(pageSize);
+  let loading = false;
+  // append() may return the index of the first new row, or a promise of it when the next page comes from the server.
+  const load = async focus => {
+    if (remaining() <= 0 || loading) return;
+    loading = true;
+    more.disabled = true;
+    more.textContent = 'Loading ' + Math.min(pageSize, remaining()) + ' more ' + noun + '…';
+    let index;
+    try { index = await append(pageSize); }
+    catch (error) { more.textContent = 'Could not load more ' + noun + ': ' + error.message + ' Click to retry.'; return; }
+    finally { loading = false; more.disabled = false; }
+    if (!sentinel.isConnected) return;
     if (remaining() <= 0) { observer?.disconnect(); sentinel.remove(); }
-    else more.textContent = label();
+    else {
+      more.textContent = label();
+      // Still on screen (a short page): keep filling until the list reaches past the viewport.
+      requestAnimationFrame(() => {
+        const box = sentinel.getBoundingClientRect();
+        if (sentinel.isConnected && box.top < (container.getBoundingClientRect().bottom || innerHeight) + 200) load(false);
+      });
+    }
     if (focus) list.querySelectorAll(':scope > li')[index]?.querySelector('button, input')?.focus();
   };
   more.addEventListener('click', () => load(true));
@@ -126,6 +144,88 @@ export const select = (entries, value, attrs = {}) => {
   return node;
 };
 export const optionPairs = object => Object.entries(object);
+
+/**
+ * A small "?" button that explains a feature in plain language: what it does and when to use it. The popover opens on
+ * click (and Enter/Space), closes on Esc, on a second click or a click elsewhere, and returns focus to the button.
+ */
+let helpNumber = 0;
+export function helpButton(topic, { what, when }) {
+  const id = 'help-popover-' + (++helpNumber);
+  const toggle = h('button', { type: 'button', class: 'help-button', 'aria-expanded': 'false', 'aria-controls': id,
+    'aria-label': 'What is ' + topic + '?', title: 'What is ' + topic + '?', 'data-help': topic }, icon('help'));
+  const popover = h('div', { class: 'help-popover', id, role: 'dialog', 'aria-label': topic, hidden: true },
+    h('strong', {}, topic),
+    h('p', {}, h('span', { class: 'help-label' }, 'What it does: '), what),
+    h('p', {}, h('span', { class: 'help-label' }, 'When to use it: '), when));
+  const wrap = h('span', { class: 'help-anchor' }, toggle, popover);
+  const close = (focus = false) => {
+    if (popover.hidden) return;
+    popover.hidden = true;
+    toggle.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('pointerdown', outside, true);
+    if (focus) toggle.focus();
+  };
+  const outside = event => { if (!wrap.contains(event.target)) close(); };
+  toggle.addEventListener('click', event => {
+    event.stopPropagation();
+    if (!popover.hidden) { close(); return; }
+    popover.hidden = false;
+    toggle.setAttribute('aria-expanded', 'true');
+    // Open towards the side with room, then nudge it so it never runs past either window edge.
+    const box = toggle.getBoundingClientRect();
+    popover.dataset.align = box.left > innerWidth / 2 ? 'end' : 'start';
+    popover.style.translate = '';
+    const placed = popover.getBoundingClientRect();
+    const shift = placed.right > innerWidth - 8 ? innerWidth - 8 - placed.right : placed.left < 8 ? 8 - placed.left : 0;
+    if (shift) popover.style.translate = Math.round(shift) + 'px 0';
+    document.addEventListener('pointerdown', outside, true);
+  });
+  wrap.addEventListener('keydown', event => {
+    if ((event.key === 'Escape' || event.key === 'Esc') && !popover.hidden) { event.preventDefault(); event.stopPropagation(); close(true); }
+  });
+  return wrap;
+}
+
+/**
+ * Full-window reader for long files (SKILL.md and bundle files). `files` lists the paths to switch between ('' is the
+ * main file); `render(path)` returns the nodes (or a promise of them) for one file. Esc or Close returns to the preview.
+ */
+export function openReader(title, { files = [''], active = '', label = path => path || 'SKILL.md', render }) {
+  const opener = document.activeElement;
+  const titleId = 'reader-title-' + (++dialogNumber);
+  const body = h('div', { class: 'reader-body', tabindex: '0', role: 'region', 'aria-label': 'File content' });
+  const picker = files.length > 1 && h('select', { class: 'select reader-picker', 'aria-label': 'File',
+    onchange: event => show(event.target.value) }, files.map(path => h('option', { value: path }, label(path))));
+  const dialog = h('dialog', { class: 'reader-dialog', 'aria-labelledby': titleId, 'aria-modal': 'true' },
+    h('header', { class: 'dialog-head reader-head' },
+      h('h2', { id: titleId }, title), picker,
+      button([icon('close'), 'Close'], () => dialog.close(), 'small', { 'aria-label': 'Close the reader', 'data-control': 'reader-close' })),
+    body);
+  let current;
+  async function show(path) {
+    current = path;
+    if (picker) picker.value = path;
+    body.replaceChildren(h('p', { class: 'preview-loading', role: 'status' }, h('span', { class: 'spinner', 'aria-hidden': 'true' }), 'Opening ' + label(path) + '…'));
+    try {
+      const nodes = await render(path);
+      if (current !== path) return;
+      body.replaceChildren(...[].concat(nodes).filter(Boolean));
+      body.scrollTop = 0;
+    } catch (error) {
+      if (current === path) body.replaceChildren(errorText(error.message));
+    }
+  }
+  dialog.addEventListener('close', () => {
+    dialog.remove();
+    if (opener?.isConnected) opener.focus({ preventScroll: true });
+  }, { once: true });
+  document.body.append(dismissible(dialog));
+  dialog.showModal();
+  show(files.includes(active) ? active : files[0]);
+  body.focus({ preventScroll: true });
+  return dialog;
+}
 
 /**
  * Shows at most `max` items, then a compact "+N" badge whose popover lists every item (on hover, focus or click), so

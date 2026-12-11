@@ -89,7 +89,7 @@ public sealed class RepositoryIndexer
     public RepositoryIndexer(HttpClient http, string cacheRoot, TimeSpan? refLifetime = null)
     {
         _http = http;
-        _refLifetime = refLifetime ?? TimeSpan.FromMinutes(10);
+        _refLifetime = refLifetime ?? TimeSpan.FromMinutes(30);
         _cacheRoot = Path.GetFullPath(cacheRoot);
     }
 
@@ -176,6 +176,55 @@ public sealed class RepositoryIndexer
             foreach (var stale in _indexes.Keys.Take(16)) _indexes.TryRemove(stale, out _);
         }
         return task.WaitAsync(ct);
+    }
+
+    /// <summary>True when the index of this commit is on disk or already built in this process, so reading it costs no download.</summary>
+    public bool IsIndexReady(string owner, string repo, string sha)
+    {
+        var key = $"{owner.ToLowerInvariant()}/{repo.ToLowerInvariant()}@{sha}";
+        if (_indexes.TryGetValue(key, out var lazy) && lazy.IsValueCreated && lazy.Value.IsCompletedSuccessfully) return true;
+        return File.Exists(Path.Combine(CommitDirectory(owner, repo, sha), "index.json"));
+    }
+
+    /// <summary>
+    /// The most recently built index of any earlier commit of this repository, or null. Search answers from it while the
+    /// index of a newer commit builds in the background (stale-while-revalidate), so an active repository never makes
+    /// every search wait for a fresh download.
+    /// </summary>
+    public RepositoryIndex? LatestCachedIndex(string owner, string repo)
+    {
+        try
+        {
+            var directory = RepoDirectory(owner, repo);
+            if (!Directory.Exists(directory)) return null;
+            foreach (var file in Directory.EnumerateDirectories(directory).Select(commit => new FileInfo(Path.Combine(commit, "index.json")))
+                         .Where(file => file.Exists).OrderByDescending(file => file.LastWriteTimeUtc).Take(3))
+            {
+                try
+                {
+                    var stored = JsonSerializer.Deserialize<RepositoryIndex>(File.ReadAllText(file.FullName), Json);
+                    if (stored is { Schema: RepositoryIndex.SchemaVersion }) return stored;
+                }
+                catch (JsonException) { }
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException) { }
+        return null;
+    }
+
+    /// <summary>
+    /// Downloads the bundle files of one document in the background (a few at a time), so a preview's file tabs open
+    /// instantly. Indexing stores only the documents themselves; companion files arrive here or on first read.
+    /// </summary>
+    public async Task WarmFilesAsync(RepositoryIndex index, IEnumerable<string> paths, CancellationToken ct)
+    {
+        var missing = paths.Where(path => index.Files.TryGetValue(path, out var file) && file.Text && file.Size <= MaxTextFileBytes &&
+            !File.Exists(BlobPath(index.Owner, index.Repo, index.Sha, path))).Take(MaxBundleFiles).ToArray();
+        await Parallel.ForEachAsync(missing, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct }, async (path, token) =>
+        {
+            try { await ReadTextAsync(index, path, token).ConfigureAwait(false); }
+            catch (Exception error) when (error is InvalidDataException or CommunitySourceException or KeyNotFoundException or IOException or HttpRequestException) { }
+        }).ConfigureAwait(false);
     }
 
     /// <summary>Reads a text file from the indexed commit, downloading and caching it when it is not stored yet.</summary>
@@ -271,6 +320,7 @@ public sealed class RepositoryIndexer
         await using var gzip = new GZipStream(limited, CompressionMode.Decompress);
         using var tar = new TarReader(gzip);
         var buffer = new byte[MaxTextFileBytes];
+        var documents = new Dictionary<string, string>(StringComparer.Ordinal);
         while (await tar.GetNextEntryAsync(copyData: false, ct).ConfigureAwait(false) is { } entry)
         {
             if (entry.EntryType is not (TarEntryType.RegularFile or TarEntryType.V7RegularFile)) continue;
@@ -282,8 +332,12 @@ public sealed class RepositoryIndexer
 
             var size = entry.Length;
             var text = false;
+            // Only what search needs is stored while indexing: the documents (SKILL.md, rules, prompts…) and root files
+            // such as README and LICENSE. Companion files are only checked for being text; their content is downloaded
+            // when a preview opens them (lazy), which keeps the first index of a large repository fast.
+            var keep = !path.Contains('/') || SkillDocumentClassifier.Classify(path) is not null;
             if (size <= MaxTextFileBytes && !BinaryExtensions.Contains(Path.GetExtension(path)) && entry.DataStream is { } data &&
-                textBytes + size <= MaxTextBytes)
+                (!keep || textBytes + size <= MaxTextBytes))
             {
                 var read = 0;
                 while (read < size)
@@ -292,16 +346,33 @@ public sealed class RepositoryIndexer
                     if (count == 0) break;
                     read += count;
                 }
-                if (TryDecode(buffer.AsSpan(0, read), out var content))
+                if (keep && TryDecode(buffer.AsSpan(0, read), out var content))
                 {
                     text = true;
                     textBytes += read;
-                    await WriteBlobAsync(BlobPath(owner, repo, sha, path), content).ConfigureAwait(false);
+                    documents[path] = content;
                 }
+                else if (!keep) text = LooksLikeText(buffer.AsSpan(0, read));
             }
             files[path] = new IndexedFile(size, text);
         }
+        // Markdown inside a skill folder (references, rules/*.md) is a companion file, not a listed document: it is
+        // downloaded when opened. The archive order is arbitrary, so this is decided once every skill folder is known.
+        var skillFolders = files.Keys.Where(path => SkillDocumentClassifier.Classify(path) == "skill").Select(SkillDirectoryPrefix)
+            .Where(prefix => prefix.Length > 0).ToHashSet(StringComparer.Ordinal);
+        foreach (var (path, content) in documents)
+        {
+            if (SkillDocumentClassifier.Classify(path) != "skill" && InsideAny(path, skillFolders)) continue;
+            await WriteBlobAsync(BlobPath(owner, repo, sha, path), content).ConfigureAwait(false);
+        }
         return (files, truncated);
+    }
+
+    private static bool InsideAny(string path, HashSet<string> folders)
+    {
+        for (var slash = path.IndexOf('/'); slash > 0; slash = path.IndexOf('/', slash + 1))
+            if (folders.Contains(path[..(slash + 1)])) return true;
+        return false;
     }
 
     private async Task<(Dictionary<string, IndexedFile> Files, bool Truncated)> ListTreeAsync(string owner, string repo, string sha,
@@ -412,6 +483,13 @@ public sealed class RepositoryIndexer
                 segment.StartsWith('.') && !AllowedDotDirectories.Contains(segment))) return false;
         }
         return true;
+    }
+
+    private static bool LooksLikeText(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.IndexOf((byte)0) >= 0) return false;
+        try { _ = new UTF8Encoding(false, true).GetCharCount(bytes); return true; }
+        catch (DecoderFallbackException) { return false; }
     }
 
     private static bool TryDecode(ReadOnlySpan<byte> bytes, out string text)

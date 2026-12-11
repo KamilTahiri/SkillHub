@@ -28,7 +28,12 @@ public sealed record ProjectInspection(
     IReadOnlyList<string> GlobalSkills,
     UmbrellaHint? Umbrella,
     IReadOnlyList<string> Warnings,
-    string Guidance);
+    string Guidance,
+    IReadOnlyList<NearbyProject>? ProjectsBelow = null);
+
+/// <summary>A registered project below the inspected folder: an agent started in a parent folder (the user folder, an
+/// umbrella) can still find project-bound skills and load them with get_skill.</summary>
+public sealed record NearbyProject(string Id, string Name, string Path, bool Umbrella, IReadOnlyList<string> Skills);
 
 public sealed partial class WorkspaceService
 {
@@ -123,16 +128,57 @@ public sealed partial class WorkspaceService
 
         var globals = _engine.ListSkills().Where(skill => !skill.IsCatalogOnly && ContextBudget.SkillTokens(skill) > 0)
             .Select(skill => skill.Name).Order(StringComparer.OrdinalIgnoreCase).ToList();
-        var location = exists && records.Count == 0 ? Locate(full) : new ProjectLocation(null, []);
+        var location = exists && records.Count == 0 && IsAllowedUmbrellaOrProject(full) ? Locate(full) : new ProjectLocation(null, []);
         warnings.AddRange(location.Warnings);
+        var below = ReadAll()
+            .Select(record => (Record: record, Root: Path.GetFullPath(record.Path).TrimEnd('\\', '/')))
+            .Where(item => SkillPaths.IsInside(full, item.Root) && !string.Equals(item.Root, full, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(item => item.Root, StringComparer.OrdinalIgnoreCase).Take(50)
+            .Select(item => new NearbyProject(item.Record.Id, item.Record.Name, item.Root, item.Record.Umbrella == true, item.Record.Skills))
+            .ToList();
+        var guidance = records.Count > 0
+            ? "Judge relevance from slug, description and tags against the files in this workspace. If you are unsure whether a skill belongs here, " +
+              "ask the user about those specific skills before adding or removing anything (set_project_skills)."
+            : "No SkillHub project covers this folder, so project-bound skills are not on disk here. When the user refers to a specific project or domain, " +
+              (below.Count > 0 ? "match it against projects_below (or list_projects), " : "match it against list_projects, ") +
+              "call inspect_project_skills with that project's name or path, and load the skills you need with get_skill.";
 
         return new ProjectInspection(full, exists, git,
             records.Select(item => new InspectedProject(item.Record.Id, item.Record.Name, item.Root,
                 !string.Equals(item.Root, full, StringComparison.OrdinalIgnoreCase), item.Record.Targets, item.Record.KeepLocal != false,
                 item.Record.Umbrella == true, item.Record.Umbrella == true && Directory.Exists(item.Root) ? UmbrellaChildren(item.Root) : null)).ToList(),
-            skills, onDisk, globals, location.Umbrella, warnings,
-            "Judge relevance from slug, description and tags against the files in this workspace. If you are unsure whether a skill belongs here, " +
-            "ask the user about those specific skills before adding or removing anything (set_project_skills).");
+            skills, onDisk, globals, location.Umbrella, warnings, guidance, below.Count > 0 ? below : null);
+    }
+
+    /// <summary>The user folder and drive roots are never project or umbrella candidates, so no hints are computed for them.</summary>
+    private bool IsAllowedUmbrellaOrProject(string folder)
+    {
+        try { ValidateProjectPath(folder); return true; }
+        catch (Exception error) when (error is ArgumentException or IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    /// <summary>
+    /// Finds a registered project by id, name (case-insensitive, unique) or folder name, for an agent that knows the
+    /// project's name but works somewhere else. Null when nothing matches; throws when a name is ambiguous.
+    /// </summary>
+    public WorkspaceStatus? FindByNameOrId(string reference)
+    {
+        if (string.IsNullOrWhiteSpace(reference)) return null;
+        var text = reference.Trim();
+        var all = List();
+        var match = all.FirstOrDefault(project => string.Equals(project.Id, text, StringComparison.OrdinalIgnoreCase));
+        if (match is not null) return match;
+        foreach (var candidates in new[]
+        {
+            all.Where(project => string.Equals(project.Name, text, StringComparison.OrdinalIgnoreCase)).ToList(),
+            all.Where(project => string.Equals(Path.GetFileName(project.Path.TrimEnd('\\', '/')), text, StringComparison.OrdinalIgnoreCase)).ToList()
+        })
+        {
+            if (candidates.Count == 1) return candidates[0];
+            if (candidates.Count > 1)
+                throw new ArgumentException($"Several projects are named '{text}': " + string.Join(", ", candidates.Select(project => project.Path)) + ". Pass the project's path instead.");
+        }
+        return null;
     }
 
     /// <summary>Umbrella and Git-boundary hints for a project folder.</summary>

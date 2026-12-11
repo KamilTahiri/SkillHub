@@ -902,7 +902,7 @@ dialog, dialog :is(.dialog-body, .palette-list, .onboarding-body, .file-code) { 
   border-radius: 0;
   background: transparent;
   display: grid;
-  gap: 2px;
+  gap: 8px;
 }
 .library-body .result-row { border-bottom: 0; }
 .library-row {
@@ -911,10 +911,15 @@ dialog, dialog :is(.dialog-body, .palette-list, .onboarding-body, .file-code) { 
   align-items: center;
   position: relative;
   grid-template-columns: minmax(0, 1fr) auto auto;
-  border-radius: 12px;
-  transition: background 120ms var(--ease), box-shadow 120ms var(--ease);
+  border-radius: 10px;
+  /* Each skill is its own card: a panel fill, a hairline edge and a soft shadow separate it from its neighbours. */
+  background: var(--surface-1);
+  border: 1px solid var(--line);
+  border-color: var(--hairline);
+  box-shadow: var(--e1);
+  transition: background 120ms var(--ease), box-shadow 120ms var(--ease), border-color 120ms var(--ease);
 }
-.library-row:hover, .library-row:focus-within { background: var(--surface-1); box-shadow: var(--e1); }
+.library-row:hover, .library-row:focus-within { background: var(--surface-2); box-shadow: var(--e2); border-color: var(--line); }
 .library-row .result-button {
   padding-inline: 8px;
   grid-template-columns: 34px minmax(0, 1fr);
@@ -2094,12 +2099,14 @@ dialog.onboarding { width: min(640px, calc(100vw - 32px)); padding: 0; }
 
 /* Library health: always-loaded budget meter, scope badges, library audit and trigger tester. */
 .library-health-row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.health-action { display: inline-flex; align-items: center; gap: 4px; }
 /* Narrow windows: every toolbar row fills the width instead of leaving ragged gaps. */
 @media (max-width: 560px) {
   .library-search-row .sort-select { flex: 1 1 auto; }
   .library-search-row #new-skill { flex: 0 0 auto; }
   .library-health-row > :first-child { flex: 1 1 100%; }
-  .library-health-row > .btn:not(:first-child) { flex: 1 1 0; white-space: nowrap; }
+  .library-health-row > .health-action { flex: 1 1 0; }
+  .health-action > .btn { flex: 1; white-space: nowrap; }
 }
 .btn.ctx-meter { --tone: var(--ok); display: inline-flex; align-items: center; gap: 9px; min-height: 30px; font-size: .84rem; border-color: color-mix(in srgb, var(--tone) 45%, var(--line)); }
 .btn.ctx-meter[data-state="warning"] { --tone: var(--warn); }
@@ -2121,9 +2128,11 @@ dialog.onboarding { width: min(640px, calc(100vw - 32px)); padding: 0; }
 .budget-skills label { display: flex; gap: 7px; align-items: center; min-width: 0; overflow-wrap: anywhere; }
 .budget-tokens { text-align: right; font-variant-numeric: tabular-nums; }
 .budget-bulk { align-items: center; }
-.scope-badge { display: inline-flex; align-items: center; min-height: 20px; padding: 0 7px; border-radius: var(--radius-s); font-size: .74rem; font-weight: 600; color: var(--ok); background: var(--raised); }
+.scope-badge { display: inline-flex; align-items: center; min-height: 22px; padding: 0 7px; border-radius: 4px; font-size: .87rem; font-weight: 600; color: var(--ok); background: var(--raised); border: 1px solid color-mix(in srgb, currentColor 35%, transparent); white-space: nowrap; }
 .scope-badge[data-scope="project"] { color: var(--accent); background: var(--accent-soft); }
 .scope-badge[data-scope="off"] { color: var(--muted); }
+.scope-badge[data-scope="global"] { color: var(--warn); }
+.scope-badge[data-scope="template"] { color: var(--secondary); }
 .builtin-badge { display: inline-flex; align-items: center; min-height: 20px; padding: 0 7px; border: 1px solid var(--accent); border-radius: var(--radius-s); font-size: .74rem; font-weight: 700; color: var(--accent); background: var(--accent-soft); }
 .result-count .builtin-badge { margin-right: 6px; }
 .audit-list > li { padding: 9px 12px; border: 1px solid var(--line); border-radius: var(--radius-m); background: var(--panel); }
@@ -2145,3 +2154,178 @@ dialog.onboarding { width: min(640px, calc(100vw - 32px)); padding: 0; }
 
 /* Projects: umbrella-folder tip under the page intro. */
 .page-heading [data-umbrella-note] { margin-top: 6px; font-size: 13px; }
+
+/* 1.10: Explore search mode, paging line, full-screen reader and "?" help popovers. */
+.segmented {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-1);
+}
+.segmented .btn {
+  min-height: 30px;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--secondary);
+  border-radius: 6px;
+  font-weight: 600;
+}
+.segmented .btn:hover:not([aria-pressed="true"]) { background: var(--surface-2); color: var(--text); }
+.segmented .btn[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: var(--accent);
+}
+.explore-count-text { font-size: .93rem; }
+.document-bar {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--panel);
+  padding-right: 8px;
+}
+.document-bar .file-tabs { flex: 1; min-width: 0; border-bottom: 0; }
+.document-bar-name { flex: 1; padding: 8px 14px; font-weight: 600; }
+.document-bar .reader-expand { flex: none; margin: 5px 0; }
+dialog.reader-dialog {
+  width: calc(100vw - 32px);
+  max-width: 1440px;
+  height: calc(100vh - 32px);
+  max-height: none;
+}
+.reader-head { display: flex; align-items: center; gap: 12px; }
+.reader-head h2 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1.2rem; }
+.reader-picker { width: auto; max-width: min(420px, 40vw); flex: none; }
+.reader-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 22px clamp(18px, 4vw, 56px) 40px;
+  font-size: 1rem;
+  overscroll-behavior: contain;
+}
+.reader-body .markdown { max-width: 92ch; margin-inline: auto; }
+.reader-body .file-code { font-size: .92rem; }
+.reader-body .file-path { margin-bottom: 10px; }
+.help-anchor { position: relative; display: inline-flex; align-items: center; flex: none; }
+.help-button {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--secondary);
+}
+.help-button:hover, .help-button[aria-expanded="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.help-button .ui-icon { width: 17px; height: 17px; }
+.help-popover {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 6px);
+  left: 0;
+  width: min(360px, calc(100vw - 32px));
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: var(--e3);
+  font-size: .95rem;
+  font-weight: 400;
+  line-height: 1.45;
+  text-align: left;
+  white-space: normal;
+}
+.help-popover[data-align="end"] { left: auto; right: 0; }
+.help-label { font-weight: 650; }
+/* The section tabs and the Expand button stick together below the app bar. */
+.reader-tabs-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  position: sticky;
+  top: var(--app-bar-height);
+  z-index: 2;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.reader-tabs-row .reader-tabs { position: static; flex: 1; min-width: 0; border-bottom: 0; }
+.reader-tabs-row .reader-expand { flex: none; }
+/* Projects: active skills on top, the rest of the library in a searchable "Add skills" section below. */
+.workspace-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 12px;
+  align-items: center;
+  padding-right: 6px;
+  border-radius: 8px;
+}
+.workspace-row:hover { background: var(--surface-2); }
+.workspace-row .workspace-skill:hover { background: transparent; }
+.workspace-row.is-leaving .workspace-skill-text strong { text-decoration: line-through; color: var(--muted); }
+.workspace-row.is-inherited { opacity: .92; }
+.workspace-row-meta { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; }
+.workspace-row-meta .workspace-skill-flags { margin-top: 0; }
+.inherited-mark { display: inline-grid; place-items: center; width: 18px; color: var(--muted); }
+.inherited-mark .ui-icon { width: 16px; height: 16px; }
+.state-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 7px;
+  border-radius: 4px;
+  font-size: .87rem;
+  font-weight: 600;
+  white-space: nowrap;
+  border: 1px solid var(--line);
+  background: var(--raised);
+  color: var(--secondary);
+}
+.state-badge[data-state="new"] { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
+.state-badge[data-state="leaving"] { color: var(--error); border-color: color-mix(in srgb, var(--error) 45%, transparent); }
+.state-badge[data-state="inherited"] { color: var(--accent); background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+.workspace-active { max-height: none; }
+.workspace-empty-note { padding: 8px 10px; }
+.workspace-add > summary {
+  cursor: pointer;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 0;
+  list-style: revert;
+}
+.workspace-add-title { font-size: 1rem; font-weight: 650; }
+.workspace-add[open] > summary { margin-bottom: 8px; }
+.workspace-add-filters { display: flex; gap: 8px; flex-wrap: wrap; }
+.workspace-add-filters .input { flex: 1 1 220px; }
+.workspace-add-filters .select { width: auto; flex: none; }
+@media (max-width: 720px) {
+  .workspace-row { grid-template-columns: minmax(0, 1fr); }
+  .workspace-row-meta { justify-content: flex-start; padding: 0 0 6px 36px; }
+}
+/* Library cards: project names on Project-only skills, token cost, and the Built-in & Templates note. */
+.project-scope-badge { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.project-scope-badge[data-unassigned] { color: var(--warn); }
+.library-row .token-chip { color: var(--secondary); font-variant-numeric: tabular-nums; }
+.collection-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 4px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--surface-1);
+  color: var(--secondary);
+  font-size: .95rem;
+}
+.collection-note .ui-icon { flex: none; width: 17px; height: 17px; color: var(--accent); }

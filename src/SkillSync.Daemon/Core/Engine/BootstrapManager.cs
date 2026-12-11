@@ -10,7 +10,7 @@ public static class BootstrapManager
         {
             Name = SyncEngine.BootstrapSkillName,
             Title = "SkillHub Bootstrap Protocol",
-            Version = "1.9.2",
+            Version = "1.10.0",
             SourceCategory = "system",
             OriginProvider = "SkillHub System",
             Description = "Mandatory protocol for creating, reading, updating, tagging, importing, or deleting AI agent skills and rules across all local AI environments (Claude, Gemini/Antigravity, OpenAI Codex, and Cursor) via the SkillHub MCP server.",
@@ -123,6 +123,8 @@ public static class BootstrapManager
                    - Every global skill puts its description into every chat. `get_context_budget` shows that always-loaded cost by pack. Niche packs (a game engine, a 3D tool, one client's stack) belong in **Project-only** scope: `set_skill_scope` with `scope: "project"` and `source: "<owner/repo>"` or `tag`.
                    - "Use the Roblox pack in this repo" → `set_project_skills` with the repository's absolute `path`, the `sources` or `tags` (or `skills`), and `make_project_only: true`. One call can attach several packs (`tags: ["blender", "3d"]`); `mode: "remove"` with the same `tags`/`sources` detaches them. Tags plus sources keep only skills matching both. SkillHub writes them into the project's `.claude/skills`, `.agents/skills`, `.gemini/skills` and `.cursor/rules` and, by default, keeps them out of Git via `.git/info/exclude`. `list_projects` shows what each project has.
                    - "Make this folder a SkillHub project" → `create_project` (idempotent; `create_folder: true` for a new folder). "Which skills are active here?" → `inspect_project_skills` with the folder you work in: it includes skills inherited from a registered parent folder and returns metadata only.
+                   - **Working outside a project folder** (started in the user folder, an umbrella parent or another repository) and the user names a project or domain ("the VampireAmongUs game", "my Blender work"): call `list_projects` (optionally with `path`) or `inspect_project_skills` with `project: "<name>"`. Project-only skills are not on disk there, so load the matching ones with `get_skill` before you work.
+                   - An umbrella and a project registered in one of its subfolders merge in that subfolder: it receives both skill sets (`shared_with` in `list_projects`), and removing a skill from one never deletes a copy the other still delivers.
                    - One skill can serve many projects: attaching it to a second project never changes the first, edits reach every project that uses it, and removing it from one project leaves the others alone.
                    - "Audit my skills" → `lint_library` (collisions, missing companion skills, over-long descriptions, budget). After changing a description, check it with `test_skill_trigger` and a realistic prompt.
 

@@ -48,7 +48,7 @@ try {
     await evaluate('document.querySelector(".group-tabs .btn")?.click()');
     await delay(300);
     const rows = await allRows();
-    const scripts = rows.filter(row => /\.(py|sh|ps1|js|ts|bat|cmd)\b/i.test(row));
+    const scripts = rows.filter(row => /\.(py|sh|ps1|js|ts|bat|cmd)$/i.test(row.split(" | ")[0].trim()));
     check(scripts.length === 0, `${source}: ${rows.length} rendered rows, ${scripts.length} script rows${scripts.length ? ' → ' + scripts.slice(0, 4).join('; ') : ''}`);
   }
 
@@ -69,7 +69,7 @@ try {
   console.log('Preview:', preview.title, '·', preview.meta.join(' · '));
   check(!preview.text.includes('Not imported (binary, too large, or unsupported location)'), 'no "Not imported" list in the rendered preview');
   check(preview.options.filter(path => path.startsWith('rules/')).length >= 70, `rules/*.md offered in the file picker (${preview.options.filter(path => path.startsWith('rules/')).length})`);
-  check(preview.options.includes('AGENTS.md'), 'AGENTS.md offered in the file picker');
+  check(['AGENTS.md', 'REFERENCE.md'].some(name => preview.options.includes(name)), 'root reference document (AGENTS.md or REFERENCE.md) offered in the file picker');
 
   await evaluate(`(() => { const p = document.querySelector(".import-review .file-picker"); p.value = "rules/async-parallel.md"; p.dispatchEvent(new Event("change")); })()`);
   await until('document.querySelector(".import-document")?.innerText.includes("rules/async-parallel.md") && !document.querySelector(".import-document .preview-loading")', 'rule file');

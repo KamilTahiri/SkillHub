@@ -371,14 +371,15 @@ public static class SkillRestEndpoints
             string? category,
             int? offset,
             int? limit,
-            SyncEngine engine) =>
+            SyncEngine engine,
+            WorkspaceService workspaces) =>
         {
             if (offset is < 0 || limit is < 1 or > 500)
             {
                 return Results.BadRequest(new { error = "Provide a nonnegative offset and a page size from 1 through 500." });
             }
             var skills = engine.ListSkillSummaries(query, tag, category, offset ?? 0, limit ?? int.MaxValue);
-            return Results.Ok(skills);
+            return Results.Ok(workspaces.WithProjects(skills));
         });
 
         // 4. Get Single Skill + Transpiled Previews
@@ -482,15 +483,22 @@ public static class SkillRestEndpoints
             Results.Ok(new { repositories = await importer.UnpinSourceAsync(request.Repo ?? string.Empty, ct).ConfigureAwait(false) }));
 
         // 5d. Browse or Search Community Skills in GitHub / skills.sh
-        api.MapGet("/community/skills", async (string? repo, string? q, SkillImporterService importer, CancellationToken ct) =>
+        api.MapGet("/community/skills", async (string? repo, string? q, int? offset, int? limit, SkillImporterService importer, CancellationToken ct) =>
         {
+            // All of skills.sh: the live directory, one page at a time (nothing is downloaded or indexed locally).
+            if (string.Equals(repo, SkillsShDirectory.SourceId, StringComparison.OrdinalIgnoreCase) && !SkillImporterService.LooksLikeRepositoryInput(q))
+            {
+                var page = await importer.SearchSkillsShPageAsync(q, offset ?? 0, limit ?? 40, ct).ConfigureAwait(false);
+                return Results.Ok(new { count = page.Skills.Count, skills = page.Skills, repository = (object?)null,
+                    pending_sources = Array.Empty<string>(), offset = page.Offset, total = page.Total });
+            }
             // A pasted repository or skill link opens that repository whichever source is selected.
             var result = string.IsNullOrWhiteSpace(repo) || repo == "featured/all" && !string.IsNullOrWhiteSpace(q) ||
                 SkillImporterService.LooksLikeRepositoryInput(q)
                 ? await importer.SearchCommunityAsync(q, ct).ConfigureAwait(false)
                 : await importer.BrowseRepositoryAsync(repo, q, ct).ConfigureAwait(false);
             return Results.Ok(new { count = result.Skills.Count, skills = result.Skills, repository = result.Repository,
-                pending_sources = result.PendingSources ?? [] });
+                pending_sources = result.PendingSources ?? [], offset = 0, total = result.Skills.Count });
         });
 
         api.MapGet("/community/preview", async (string repo, string path, string? git_ref,

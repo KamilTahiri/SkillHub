@@ -3,7 +3,7 @@ import { reviewPack } from './skillPacks.js';
 import { Latest, PROVIDERS, slugify } from '../state.js';
 import { renderMarkdown } from '../markdown.js';
 import { icon, PROVIDER_NAMES } from '../icons.js';
-import { h, button, field, select, panel, modal, errorText, busy, notify, disclosure, confirmAction, fill, bundleBadge, autoLoadMore, responsivePlaceholder, copy } from '../ui.js';
+import { h, button, field, select, panel, modal, errorText, busy, notify, disclosure, confirmAction, fill, bundleBadge, autoLoadMore, responsivePlaceholder, copy, openReader } from '../ui.js';
 import { parseSkillsCommand, skillFolderName, skillsAddCommand } from '../skillsCli.js';
 import { appearanceFor, skillBadge } from '../skillBadge.js';
 
@@ -15,6 +15,9 @@ const TOPICS = [['', 'All topics'], ['coding', 'Coding'], ['web', 'Web and desig
 const GROUPS = [['skills', 'Skills'], ['commands', 'Commands'], ['rules', 'Rules'], ['agents', 'Agents'], ['docs', 'Docs']];
 const KIND_LABELS = { skill: 'Skill', command: 'Command', prompt: 'Prompt', rule: 'Rule', instructions: 'Instructions',
   'project-rules': 'Project rules', agent: 'Agent', chatmode: 'Chat mode', doc: 'Doc' };
+
+// skills.sh pages: the live directory answers up to 200 matches per query, shown 40 at a time.
+const SKILLS_SH_PAGE = 40;
 
 const compactNumber = value => new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(value);
 // Trust context for the user and the AI: "★ 18.4k stars · 420k installs".
@@ -59,9 +62,31 @@ export function createExplore(root, app) {
   let isApplying = false;
   let initialized = false;
   let visibleCount = 50;
+  // Curated sources are indexed locally; "All skills.sh" queries the live skills.sh directory page by page instead.
+  let mode = 'curated';
+  let curatedSource = source;
+  let remoteTotal = 0;
+  let listGeneration = 0;
   const sourceChooser = select([['featured/all', 'Featured'], ['local/catalog', 'Local Plugin Catalog']], source, {
-    onchange: event => { source = event.target.value; group = ''; search.value = ''; load(); }
+    onchange: event => { source = event.target.value; curatedSource = source; group = ''; search.value = ''; load(); }
   });
+  const modeButton = (value, label, title) => button(label, () => setMode(value), 'small', {
+    'aria-pressed': String(mode === value), 'data-mode': value, title });
+  const modeToggle = h('div', { class: 'segmented explore-mode', role: 'group', 'aria-label': 'Search in' },
+    modeButton('curated', 'Curated sources', 'Search the curated GitHub repositories, your pinned sources and the local catalog'),
+    modeButton('skills.sh', 'All skills.sh', 'Search the whole public skills.sh directory live, without downloading repositories'));
+  function setMode(value) {
+    if (mode === value) return;
+    mode = value;
+    for (const control of modeToggle.querySelectorAll('[data-mode]')) control.setAttribute('aria-pressed', String(control.dataset.mode === mode));
+    source = mode === 'skills.sh' ? 'skills.sh' : curatedSource;
+    sourceField.hidden = topicField.hidden = mode === 'skills.sh';
+    if (mode === 'curated') sourceChooser.value = source;
+    topic = '';
+    topicChooser.value = '';
+    group = '';
+    load();
+  }
   const topicChooser = select(TOPICS, '', { onchange: event => {
     topic = event.target.value;
     resetPreview();
@@ -81,6 +106,8 @@ export function createExplore(root, app) {
     } });
   responsivePlaceholder(search, 'Find skills, or paste owner/repo or a GitHub link', 'Search or paste a repo…');
   const results = h('div', { class: 'explore-results', tabindex: '0', role: 'region', 'aria-label': 'Explore results' });
+  const sourceField = field('Source', sourceChooser);
+  const topicField = field('Topic', topicChooser);
   const batchBar = h('div', { class: 'batch-bar', hidden: true, role: 'region', 'aria-label': 'Selected skills' });
   const resultsColumn = h('div', { class: 'explore-results-column' }, results, batchBar);
   const preview = h('div', { id: 'explore-preview' });
@@ -88,7 +115,7 @@ export function createExplore(root, app) {
     h('div', { class: 'explore-detail' },
       button('← Back to results', () => resetPreview(true), 'quiet small explore-back'), preview));
   const toolbar = h('div', { class: 'explore-toolbar', role: 'search', 'aria-label': 'Explore skills' },
-    h('div', { class: 'search-field' }, search), field('Source', sourceChooser), field('Topic', topicChooser),
+    modeToggle, h('div', { class: 'search-field' }, search), sourceField, topicField,
     button([icon('plus'), 'Import from URL / File'], directImport, '', { 'data-control': 'direct-import',
       title: 'Add a skill from a GitHub link, an owner/repo path, a SKILL.md file or a .skillpack.zip backup' }));
   root.dataset.detail = 'false';
@@ -211,8 +238,10 @@ export function createExplore(root, app) {
     results.classList.add('is-stale');
     results.setAttribute('aria-busy', 'true');
     try {
-      const response = await api.community(source, search.value.trim(), job.signal);
+      const response = await api.community(source, search.value.trim(), job.signal,
+        source === 'skills.sh' ? { offset: 0, limit: SKILLS_SH_PAGE } : {});
       if (!job.current()) return;
+      remoteTotal = response.total ?? (response.skills ?? []).length;
       const nextRepo = response.repository?.repo ?? null;
       const changedRepo = nextRepo !== repository?.repo;
       items = response.skills ?? [];
@@ -353,18 +382,45 @@ export function createExplore(root, app) {
           button('Open existing skill', () => app.read(skill.existing_name), 'quiet small result-open'));
       };
     // The count and kind tabs stay pinned while the list scrolls, so the active filter is always visible.
+    // skills.sh is paged on the server: the total counts every match, not only the rows downloaded so far.
+    const remote = source === 'skills.sh' && !repository;
+    const total = remote ? Math.max(remoteTotal, items.length) : filtered.length;
+    const shown = () => remote ? items.length : Math.min(visibleCount, filtered.length);
+    const countLine = h('span', { class: 'explore-count-text' });
+    const updateCount = () => {
+      const noun = total === 1 ? ' result' : ' results';
+      countLine.textContent = shown() < total
+        ? 'Showing ' + shown() + ' of ' + total + noun + (remote ? ' from skills.sh' : '') + ' — scroll to load more'
+        : total + noun + (remote ? ' from skills.sh' : '');
+    };
+    updateCount();
     const summary = h('div', { class: 'explore-summary' }, tabs,
-      h('p', { class: 'muted explore-count', role: 'status' }, filtered.length + (filtered.length === 1 ? ' result' : ' results'),
+      h('p', { class: 'muted explore-count', role: 'status' }, countLine,
         pendingSources.length > 0 && h('span', { class: 'pending-note' }, h('span', { class: 'spinner', 'aria-hidden': 'true' }),
           'Still indexing ' + pendingSources.join(', ') + '. Results update automatically.')));
-    const list = h('ul', { class: 'results' }, filtered.slice(0, visibleCount).map(resultRow));
+    const list = h('ul', { class: 'results' }, (remote ? filtered : filtered.slice(0, visibleCount)).map(resultRow));
     results.replaceChildren(...[card, summary, list].filter(Boolean));
-    autoLoadMore(results, filtered.length, () => visibleCount, more => {
-      const index = visibleCount;
-      visibleCount += more;
-      list.append(...filtered.slice(index, visibleCount).map(resultRow));
+    const generation = ++listGeneration;
+    autoLoadMore(results, total, shown, async more => {
+      const index = shown();
+      if (remote) {
+        const query = search.value.trim();
+        const response = await api.community('skills.sh', query, undefined, { offset: items.length, limit: more });
+        // A new search started meanwhile: drop this page.
+        if (search.value.trim() !== query || source !== 'skills.sh' || generation !== listGeneration) return index;
+        const known = new Set(items.map(cacheKey));
+        const page = (response.skills ?? []).filter(skill => !known.has(cacheKey(skill)));
+        remoteTotal = response.total ?? remoteTotal;
+        if (!page.length) remoteTotal = items.length;
+        items.push(...page);
+        list.append(...page.map(resultRow));
+      } else {
+        visibleCount += more;
+        list.append(...filtered.slice(index, visibleCount).map(resultRow));
+      }
+      updateCount();
       return index;
-    }, list, 'results');
+    }, list, 'results', remote ? SKILLS_SH_PAGE : 50);
     renderBatch();
   }
 
@@ -669,8 +725,21 @@ export function createExplore(root, app) {
         next?.click();
       });
     }
+    // Long files read better at full width and height: the reader opens on the file shown here and can switch files.
+    const expand = button([icon('expand'), 'Expand'], () => openReader(review.title, {
+      files: ['', ...files], active: activeTab,
+      label: path => path || review.path.split('/').at(-1) || 'SKILL.md',
+      render: async path => {
+        if (!path) return [h('article', { class: 'markdown' }, renderMarkdown(review.instructions_markdown, { title: review.title }))];
+        const text = fileText.get(path) ?? review.supporting_files?.[path] ?? (await api.previewFile(review, path)).text;
+        fileText.set(path, text);
+        return [h('p', { class: 'file-path path' }, path), ...renderFile(path, text, () => {})];
+      }
+    }), 'small reader-expand', { 'data-control': 'expand-reader', title: 'Read this file full screen (Esc closes)' });
+    const documentBar = h('div', { class: 'document-bar' }, tabs || h('span', { class: 'muted document-bar-name' },
+      review.path.split('/').at(-1) || 'SKILL.md'), expand);
     showMain();
-    preview.replaceChildren(h('div', { class: 'import-review' }, header, tabs, documentBody, footer));
+    preview.replaceChildren(h('div', { class: 'import-review' }, header, documentBar, documentBody, footer));
   }
 
   function directImport() {

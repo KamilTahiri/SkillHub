@@ -52,7 +52,8 @@ export const api = {
   repositories: signal => request('/community/repos', { signal }),
   pinSource: repo => request('/community/sources', { method: 'POST', data: { repo } }),
   unpinSource: repo => request('/community/sources/remove', { method: 'POST', data: { repo } }),
-  community: (repo, q, signal) => request('/community/skills?' + new URLSearchParams({ repo, q }), { signal }),
+  community: (repo, q, signal, page = {}) => request('/community/skills?' + new URLSearchParams({ repo, q,
+    ...(page.offset != null ? { offset: page.offset } : {}), ...(page.limit != null ? { limit: page.limit } : {}) }), { signal }),
   communityPreview: ({ repo, path, git_ref }, signal) =>
     request('/community/preview?' + new URLSearchParams({ repo, path, git_ref }), { signal }),
   previewFile: ({ repo, path, revision }, file, signal) =>

@@ -69,17 +69,38 @@ public sealed partial class McpJsonRpcHandler
         return JsonSerializer.Serialize(result, SnakeJson);
     }
 
-    private string ExecuteListProjects() => JsonSerializer.Serialize(new
+    private string ExecuteListProjects(JsonObject? args = null)
     {
-        projects = Workspaces.List().Select(project => new
+        var near = args?["path"]?.GetValue<string>();
+        string? full = null;
+        if (!string.IsNullOrWhiteSpace(near))
         {
-            project.Id, project.Name, project.Path, project.Exists, project.Skills, project.Targets, project.KeepLocal, project.GitRepo,
-            project.Umbrella, project.Children, also_global = project.AlsoGlobal, project.MissingSkills, project.OffSkills, project.LastSyncedAt,
-            issues = project.Issues
-        }),
-        targets = WorkspaceTargets.All,
-        hint = "Use set_project_skills with a project path to choose skills (or a whole tag/source pack) for that repository."
-    }, SnakeJson);
+            try { full = Path.GetFullPath(near.Trim().Trim('"')).TrimEnd('\\', '/'); }
+            catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException) { full = null; }
+        }
+        return JsonSerializer.Serialize(new
+        {
+            projects = Workspaces.List().Select(project => new
+            {
+                project.Id, project.Name, project.Path, project.Exists, project.Skills, project.Targets, project.KeepLocal, project.GitRepo,
+                project.Umbrella, project.Children, also_global = project.AlsoGlobal, project.MissingSkills, project.OffSkills, project.LastSyncedAt,
+                issues = project.Issues, shared_with = project.SharedWith, relation = full is null ? null : ProjectRelation(project.Path, full)
+            }),
+            targets = WorkspaceTargets.All,
+            hint = "Use set_project_skills with a project path to choose skills (or a whole tag/source pack) for that repository. " +
+                "Working outside a project folder: pick the project the user means, inspect it with inspect_project_skills (project: its name) and load its skills with get_skill."
+        }, SnakeJson);
+    }
+
+    /// <summary>How a project relates to the folder an agent works in: same, contains (the folder is inside it), inside (it is below the folder).</summary>
+    internal static string? ProjectRelation(string projectPath, string folder)
+    {
+        var root = Path.GetFullPath(projectPath).TrimEnd('\\', '/');
+        if (string.Equals(root, folder, StringComparison.OrdinalIgnoreCase)) return "same";
+        if (SkillPaths.IsInside(root, folder)) return "contains";
+        if (SkillPaths.IsInside(folder, root)) return "inside";
+        return null;
+    }
 
     private async Task<string> ExecuteSetProjectSkillsAsync(JsonObject args, CancellationToken ct)
     {
@@ -101,7 +122,7 @@ public sealed partial class McpJsonRpcHandler
             project = new
             {
                 project.Id, project.Name, project.Path, project.Skills, project.Targets, project.KeepLocal, project.GitRepo,
-                files_written = project.FileCount, also_global = project.AlsoGlobal, project.Issues, project.Umbrella, project.Children
+                files_written = project.FileCount, also_global = project.AlsoGlobal, project.Issues, project.Umbrella, project.Children, shared_with = project.SharedWith
             },
             mode,
             selected = names.Count > 0 && matched.Count > 0 ? names : null,
@@ -221,7 +242,7 @@ public sealed partial class McpJsonRpcHandler
             project = new
             {
                 project.Id, project.Name, project.Path, project.Skills, project.Targets, project.KeepLocal, project.GitRepo,
-                files_written = project.FileCount, also_global = project.AlsoGlobal, project.Issues, project.Umbrella, project.Children
+                files_written = project.FileCount, also_global = project.AlsoGlobal, project.Issues, project.Umbrella, project.Children, shared_with = project.SharedWith
             },
             umbrella = result.Location.Umbrella,
             warnings = result.Location.Warnings,
@@ -242,7 +263,16 @@ public sealed partial class McpJsonRpcHandler
 
     private string ExecuteInspectProjectSkills(JsonObject args)
     {
-        var path = args["path"]?.GetValue<string>() ?? throw new ArgumentException("path is required: the folder you are working in.");
+        var path = args["path"]?.GetValue<string>();
+        var reference = args["project"]?.GetValue<string>();
+        // A project name instead of a folder ("VampireAmongUs"): an agent started outside the project can still inspect it.
+        if (!string.IsNullOrWhiteSpace(reference) || (path is not null && !Path.IsPathFullyQualified(path.Trim().Trim('"'))))
+        {
+            var name = string.IsNullOrWhiteSpace(reference) ? path! : reference;
+            path = (Workspaces.FindByNameOrId(name) ?? throw new ArgumentException(
+                $"No project matches '{name}'. list_projects shows every project with its id, name and path.")).Path;
+        }
+        if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("path is required: the folder you are working in (or project: a project name or id).");
         var report = Workspaces.Inspect(path);
         return JsonSerializer.Serialize(report, SnakeJson);
     }

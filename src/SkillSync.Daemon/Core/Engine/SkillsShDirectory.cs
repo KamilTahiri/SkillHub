@@ -21,6 +21,8 @@ public sealed record SkillsShEntry(
 public sealed class SkillsShDirectory(HttpClient http)
 {
     public const string SourceId = "skills.sh";
+    /// <summary>The most results the skills.sh search API returns for one query (it has no offset parameter).</summary>
+    public const int MaxResults = 200;
     private static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(15);
     private static readonly string[] PopularSeeds = ["react", "python", "testing", "design", "typescript", "docs", "git", "api"];
     private readonly ConcurrentDictionary<string, (DateTimeOffset At, IReadOnlyList<SkillsShEntry> Entries)> _cache = new(StringComparer.Ordinal);
@@ -29,7 +31,7 @@ public sealed class SkillsShDirectory(HttpClient http)
     {
         var q = query.Trim();
         if (q.Length < 2) return [];
-        limit = Math.Clamp(limit, 1, 100);
+        limit = Math.Clamp(limit, 1, MaxResults);
         var key = q.ToLowerInvariant() + "|" + limit;
         if (_cache.TryGetValue(key, out var cached) && DateTimeOffset.UtcNow - cached.At < Lifetime) return cached.Entries;
 

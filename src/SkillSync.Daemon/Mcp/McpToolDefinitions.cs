@@ -584,8 +584,8 @@ public static class McpToolDefinitions
               },
               {
                 "name": "list_projects",
-                "description": "Lists project workspaces: each project folder, the skills SkillHub writes into its own .claude/.agents/.gemini/.cursor folders, whether those are kept out of Git, and chosen skills that are also synced globally (duplicates).",
-                "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+                "description": "Lists project workspaces: each project folder, the skills SkillHub writes into its own .claude/.agents/.gemini/.cursor folders, whether those are kept out of Git, chosen skills that are also synced globally (duplicates), and shared_with (an umbrella and a project in one of its subfolders, whose skills merge there). Call it when you work outside a project folder and the user mentions a project or domain: Project-only skills are not on disk there, but get_skill loads them.",
+                "inputSchema": { "type": "object", "properties": { "path": { "type": "string", "description": "Optional: the folder you work in. Each project then gets relation: same, contains (your folder is inside it) or inside (it lies below your folder)." } }, "additionalProperties": false }
               },
               {
                 "name": "set_project_skills",
@@ -664,11 +664,13 @@ public static class McpToolDefinitions
               },
               {
                 "name": "inspect_project_skills",
-                "description": "Shows which skills reach the AI tools in a folder: skills of a SkillHub project registered for this folder or inherited from a registered parent (umbrella) folder, with compact metadata {slug, description, tags, scope, via, also_global}, skill files found on disk (managed or not), the global skill names, the Git root, umbrella projects with their detected children, umbrella hints and .git boundary warnings. Use it to judge which skills are relevant or redundant without reading skill files.",
+                "description": "Shows which skills reach the AI tools in a folder: skills of a SkillHub project registered for this folder or inherited from a registered parent (umbrella) folder, with compact metadata {slug, description, tags, scope, via, also_global}, skill files found on disk (managed or not), the global skill names, the Git root, umbrella projects with their detected children, umbrella hints and .git boundary warnings. Use it to judge which skills are relevant or redundant without reading skill files. Works from any folder: started outside a project (the user folder, an umbrella parent), it lists projects_below, and project takes a project name or id so you can inspect the project the user means and load its skills with get_skill.",
                 "inputSchema": {
                   "type": "object",
-                  "properties": { "path": { "type": "string", "minLength": 1, "description": "Absolute path of the folder you are working in." } },
-                  "required": ["path"],
+                  "properties": {
+                    "path": { "type": "string", "minLength": 1, "description": "Absolute path of the folder you are working in (a project name is accepted too)." },
+                    "project": { "type": "string", "minLength": 1, "description": "A project id or name from list_projects, instead of path: use it when you work outside that project's folder." }
+                  },
                   "additionalProperties": false
                 }
               },

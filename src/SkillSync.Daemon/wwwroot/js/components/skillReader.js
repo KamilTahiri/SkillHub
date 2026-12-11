@@ -1,7 +1,7 @@
 import { api } from '../api.js';
 import { deployment, installedProviders, destinationLabel, targetIssues, PROVIDERS, skillKey, tagSlug, isTargetEnabled } from '../state.js';
 import { renderMarkdown, outline } from '../markdown.js';
-import { h, button, heading, panel, disclosure, copy, download, busy, notify, modal, confirmAction, field, errorText, bundleBadge } from '../ui.js';
+import { h, button, heading, panel, disclosure, copy, download, busy, notify, modal, confirmAction, field, errorText, bundleBadge, openReader } from '../ui.js';
 import { showProviderPreview } from './transpilerPreview.js';
 import { copySkillPrompt, doctorPanel, historySection, updateBanner, proposalsBanner } from './skillInsights.js';
 import { icon } from '../icons.js';
@@ -116,6 +116,13 @@ export function createReader(root, app) {
       event.currentTarget.focus({ preventScroll: true });
     }, 'quiet small', { 'data-section': name, 'data-focus-key': 'section-' + name })));
     showSection();
+    // Full-window reading for long instructions and bundle files.
+    const expand = button([icon('expand'), 'Expand'], () => openReader(skill.title || skill.name, {
+      files: ['', ...filePaths], active: activeFile, label: path => path || 'SKILL.md',
+      render: path => path
+        ? [h('p', { class: 'file-path path' }, path), h('pre', { class: 'file-code', tabindex: '0' }, files[path])]
+        : [h('article', { class: 'markdown' }, renderMarkdown(skill.instructions_markdown, { title: skill.title, query }))]
+    }), 'quiet small reader-expand', { 'data-control': 'expand-reader', 'data-focus-key': 'expand-reader', title: 'Read this skill full screen (Esc closes)' });
     const source = disclosure('Source details', h('p', { class: 'path' }, skill.source_path ?? skill.name),
       skill.revision && h('p', { class: 'muted' }, 'Canonical revision ' + skill.revision));
     const contents = headings.length > 1 && h('nav', { class: 'outline', 'aria-label': 'On this page' },
@@ -143,7 +150,7 @@ export function createReader(root, app) {
       h('div', { class: 'summary' },
         skill.description && h('p', {}, skill.description),
         skill.when_to_use && h('p', {}, h('strong', {}, 'When to use '), skill.when_to_use)),
-      tabs, h('div', { class: 'reader-grid' }, content, inspector));
+      h('div', { class: 'reader-tabs-row' }, tabs, expand), h('div', { class: 'reader-grid' }, content, inspector));
     for (const details of section.querySelectorAll('details')) {
       if (details === inspector) continue;
       const label = details.firstElementChild.textContent;
