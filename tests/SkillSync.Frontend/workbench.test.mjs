@@ -832,8 +832,18 @@ test('workbench at desktop and docked sizes, with keyboard, themes, Markdown and
       await wait('document.querySelectorAll("dialog[open] .trigger-results li[data-verdict=tie]").length === 2', 'Trigger tester did not show the tie');
       assert.equal(fixture.triggerPrompts.at(-1).prompt, 'Make a Roblox HUD');
       assert.match(await evaluate('document.querySelector("dialog[open] .trigger-summary").textContent'), /Collision/);
-      await evaluate('document.querySelector("dialog[open]").close()');
+      // A dialog hands focus back to its opener only when focus was lost with it: its "close" event runs after close()
+      // returns, and must not take focus from a control that was focused in between (here the library row that opened it).
+      assert.equal(await evaluate('document.querySelector("dialog[open]").close(); document.querySelector("[data-help=\\"Test triggers\\"]").focus(); ' +
+        'new Promise(done => setTimeout(() => done(document.activeElement?.dataset.help), 50))'), 'Test triggers', 'a closed dialog took focus back');
       await wait('!document.querySelector("dialog[open]")');
+      // Esc closes an open help popover even when focus has moved elsewhere, and leaves that focus alone.
+      await click('[data-help="Test triggers"]');
+      await wait('!document.querySelector("[data-help=\\"Test triggers\\"] + .help-popover").hidden');
+      await evaluate('document.querySelector("#library-audit").focus()');
+      await key('Escape');
+      await wait('document.querySelector("[data-help=\\"Test triggers\\"] + .help-popover").hidden', 'help did not close on Esc with focus elsewhere');
+      assert.equal(await evaluate('document.activeElement?.id'), 'library-audit');
       // "?" help next to both health tools: what it does and when to use it, inside the window, closed by Esc or a click away.
       for (const [topic, what] of [['Run Library Audit', /1,024 characters/], ['Test triggers', /no tokens are spent/]]) {
         const selector = '[data-help="' + topic + '"]';

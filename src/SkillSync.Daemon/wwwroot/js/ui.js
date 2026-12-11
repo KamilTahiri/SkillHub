@@ -164,9 +164,17 @@ export function helpButton(topic, { what, when }) {
     popover.hidden = true;
     toggle.setAttribute('aria-expanded', 'false');
     document.removeEventListener('pointerdown', outside, true);
+    document.removeEventListener('keydown', escape);
     if (focus) toggle.focus();
   };
   const outside = event => { if (!wrap.contains(event.target)) close(); };
+  // Esc also closes the help when focus is elsewhere (a dialog or menu that handled Esc first wins), without moving focus.
+  const escape = event => {
+    if ((event.key === 'Escape' || event.key === 'Esc') && !event.defaultPrevented && !popover.hidden) {
+      event.preventDefault();
+      close(document.activeElement === document.body);
+    }
+  };
   toggle.addEventListener('click', event => {
     event.stopPropagation();
     if (!popover.hidden) { close(); return; }
@@ -180,7 +188,9 @@ export function helpButton(topic, { what, when }) {
     const shift = placed.right > innerWidth - 8 ? innerWidth - 8 - placed.right : placed.left < 8 ? 8 - placed.left : 0;
     if (shift) popover.style.translate = Math.round(shift) + 'px 0';
     document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('keydown', escape);
   });
+  // From inside, Esc closes only the help (not a dialog around it) and returns focus to "?".
   wrap.addEventListener('keydown', event => {
     if ((event.key === 'Escape' || event.key === 'Esc') && !popover.hidden) { event.preventDefault(); event.stopPropagation(); close(true); }
   });
@@ -216,10 +226,7 @@ export function openReader(title, { files = [''], active = '', label = path => p
       if (current === path) body.replaceChildren(errorText(error.message));
     }
   }
-  dialog.addEventListener('close', () => {
-    dialog.remove();
-    if (opener?.isConnected) opener.focus({ preventScroll: true });
-  }, { once: true });
+  dialog.addEventListener('close', () => returnFocus(dialog, opener), { once: true });
   document.body.append(dismissible(dialog));
   dialog.showModal();
   show(files.includes(active) ? active : files[0]);
@@ -320,6 +327,18 @@ export function dismissible(dialog) {
   return dialog;
 }
 
+/**
+ * Removes a closed dialog and hands focus back to the control that opened it, but only when focus was lost with the
+ * dialog. The "close" event runs after dialog.close() returns, so code (or a quick user) may already have focused
+ * something else by then: taking focus back would send the next key, such as Esc, to the wrong control.
+ */
+function returnFocus(dialog, opener) {
+  const active = document.activeElement;
+  const lost = !active || active === document.body || dialog.contains(active);
+  dialog.remove();
+  if (lost && opener?.isConnected) opener.focus({ preventScroll: true });
+}
+
 let dialogNumber = 0;
 export function modal(title, body, footer) {
   const opener = document.activeElement;
@@ -329,10 +348,7 @@ export function modal(title, body, footer) {
   dialog.append(h('header', { class: 'dialog-head spread' }, h('h2', { id: titleId }, title), close),
     h('div', { class: 'dialog-body stack' }, body));
   if (footer) dialog.append(h('footer', { class: 'dialog-foot actions' }, footer));
-  dialog.addEventListener('close', () => {
-    dialog.remove();
-    if (opener?.isConnected) opener.focus({ preventScroll: true });
-  }, { once: true });
+  dialog.addEventListener('close', () => returnFocus(dialog, opener), { once: true });
   document.body.append(dismissible(dialog));
   dialog.showModal();
   return dialog;
