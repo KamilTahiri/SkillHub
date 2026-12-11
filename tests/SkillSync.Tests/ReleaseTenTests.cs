@@ -32,6 +32,7 @@ public sealed class ReleaseTenTests : IDisposable
     {
         await using var engine = new SyncEngine(new ProviderDiscoveryService(_root));
         foreach (var name in new[] { "roblox-ui", "game-design", "vampire-lore" }) await CreateAsync(engine, name);
+        await TestSkillScopes.AllProjectOnlyAsync(engine);
         var umbrella = Path.Combine(_projects, "Videogames");
         var vampire = Path.Combine(umbrella, "VampireAmongUs");
         var other = Path.Combine(umbrella, "Obby");

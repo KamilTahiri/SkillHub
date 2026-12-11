@@ -111,11 +111,15 @@ public sealed partial class SkillImporterService
     {
         _engine = engine;
         _http = remote ?? SharedHttp;
-        _indexer = new RepositoryIndexer(_http, Path.Combine(engine.Discovery.SkillHubRoot, "cache", "github"));
-        _skillsSh = new SkillsShDirectory(_http);
+        GitHub = new GitHubCredentials(engine.Discovery.SkillHubRoot);
+        _indexer = new RepositoryIndexer(_http, Path.Combine(engine.Discovery.SkillHubRoot, "cache", "github")) { Credentials = GitHub };
+        _skillsSh = new SkillsShDirectory(_http, Path.Combine(engine.Discovery.SkillHubRoot, "cache", "skills-sh"));
     }
 
     public RepositoryIndexer Indexer => _indexer;
+
+    /// <summary>Optional GitHub sign-in (Settings → Connections) used for the remaining REST calls.</summary>
+    public GitHubCredentials GitHub { get; }
 
     private static HttpClient CreateHttpClient()
     {

@@ -121,6 +121,8 @@ async function fixtureServer() {
         return send({ theme: fixture.theme });
       }
       if (route === '/status') return send({ install: { mcp_clients: [] } });
+      if (route === '/github-auth' && req.method === 'GET') return send({ mode: 'anonymous', token_saved: false, use_gh_cli: false, can_store_token: true, rate_limit: 60, rate_remaining: 58 });
+      if (route === '/github-auth' && req.method === 'POST') { fixture.githubAuth = data; return send({ mode: 'gh-cli', token_saved: false, use_gh_cli: true, can_store_token: true, rate_limit: 5000, rate_remaining: 4999 }); }
       if (route === '/diagnostics') return send({ watcher: { running: true, roots: 1, last_error: null,
           folders: [{ path: '/codex', provider: 'codex', label: 'ChatGPT / Codex', purpose: 'Picks up edits you make to skills inside this tool.' }] },
         conflicts: [{ id: 'fixture/20261113-093739918-a.json', skill: 'fixture', destination: '/gemini/fixture/SKILL.md', revision: 'r1',
@@ -681,11 +683,11 @@ test('workbench at desktop and docked sizes, with keyboard, themes, Markdown and
       await click('[data-mode="skills.sh"]');
       await wait('document.querySelectorAll("#explore-screen .result-row").length === 40 && !document.querySelector(".explore-results.is-stale")', 'the first skills.sh page did not load');
       assert.equal(await evaluate('document.querySelector("[data-mode=\'skills.sh\']").getAttribute("aria-pressed")'), 'true');
-      assert.equal(await evaluate('document.querySelector(".explore-count-text").textContent'), 'Showing 40 of 95 results from skills.sh — scroll to load more');
+      assert.equal(await evaluate('document.querySelector(".explore-count-text").textContent'), 'Showing 40 of 95 featured skills from skills.sh — type to search the full directory');
       assert.equal(await evaluate('document.querySelector("#explore-screen .explore-toolbar select").closest(".field").hidden'), true, 'curated source picker is hidden');
       await wait(`(() => { scrollTo(0, 1e6); const list = document.querySelector(".explore-results"); list.scrollTop = list.scrollHeight;
         return document.querySelectorAll("#explore-screen .result-row").length === 95 && !document.querySelector(".load-more-sentinel"); })()`, 'skills.sh pages did not load on scroll');
-      assert.equal(await evaluate('document.querySelector(".explore-count-text").textContent'), '95 results from skills.sh');
+      assert.equal(await evaluate('document.querySelector(".explore-count-text").textContent'), '95 featured skills from skills.sh — type to search the full directory');
       assert.deepEqual(fixture.skillsShPages, [0, 40, 80]);
       await click('[data-mode="curated"]');
       await wait('document.querySelector(".repo-card") && !document.querySelector(".explore-results.is-stale")', 'curated sources did not come back');
@@ -747,6 +749,16 @@ test('workbench at desktop and docked sizes, with keyboard, themes, Markdown and
       await size(480, 600, 1);
       await click('[data-route="settings"]');
       await wait('innerWidth === 480 && !document.querySelector("#settings-screen").hidden');
+      // Optional GitHub sign-in for Explore: anonymous by default with the live quota, the gh CLI sign-in is one switch.
+      await textButton('Connections');
+      await wait('document.querySelector("#github-access")?.textContent.includes("58 of 60 API requests left")', 'GitHub access card missing');
+      assert.match(await evaluate('document.querySelector("#github-access").textContent'), /5,000 requests an hour.*Anonymous/s);
+      assert.equal(await evaluate('document.querySelector("#github-access input[type=password]").autocomplete'), 'off');
+      await click('#github-access .check-row input');
+      await until(() => fixture.githubAuth, 'GitHub CLI sign-in was not sent');
+      assert.deepEqual(fixture.githubAuth, { use_gh_cli: true });
+      await wait('document.querySelector("#github-access").textContent.includes("Using the GitHub CLI sign-in")');
+      assert.ok(await evaluate('document.documentElement.scrollWidth <= innerWidth'), 'GitHub access card overflows at 480 px');
       await click('#update-banner [data-update-action=apply]');
       await wait('document.querySelector("dialog[open]")?.textContent.includes("Update & Restart")');
       await evaluate('[...document.querySelectorAll("dialog[open] button")].find(b => b.textContent === "Update & Restart").click()');
@@ -835,9 +847,19 @@ test('workbench at desktop and docked sizes, with keyboard, themes, Markdown and
         assert.ok(help.inside, topic + ' help runs past the window edge');
         assert.equal(help.expanded, 'true');
         await key('Escape');
-        await wait('document.querySelector(' + JSON.stringify(selector + ' + .help-popover') + ').hidden', topic + ' help did not close on Esc');
+        await wait('document.querySelector(' + JSON.stringify(selector + ' + .help-popover') + ').hidden', topic + ' help did not close on Esc')
+          .catch(async error => { throw new Error(error.message + ' (focus: ' + await evaluate('document.activeElement?.outerHTML.slice(0, 160)') + ')'); });
         assert.equal(await evaluate('document.activeElement?.dataset.help'), topic);
       }
+      // Each "?" is the second half of its tool's split button: one shared frame, a divider, two separate click targets.
+      assert.deepEqual(await evaluate(`["#library-audit", "#trigger-tester"].map(id => {
+        const main = document.querySelector(id), group = main.parentElement, help = group.querySelector(".help-button");
+        const frame = getComputedStyle(group), mainBox = main.getBoundingClientRect(), helpBox = help.getBoundingClientRect();
+        return { split: group.classList.contains("split-button"), frame: frame.borderTopWidth + " " + frame.borderTopStyle,
+          mainBorder: getComputedStyle(main).borderTopWidth, divider: getComputedStyle(help.parentElement).borderLeftWidth,
+          touching: Math.abs(helpBox.left - mainBox.right) <= 1.5 && Math.abs(helpBox.top - mainBox.top) <= 1.5 && Math.abs(helpBox.height - mainBox.height) <= 1.5,
+          separate: main !== help && !main.contains(help) };
+      })`), [0, 1].map(() => ({ split: true, frame: '1px solid', mainBorder: '0px', divider: '1px', touching: true, separate: true })));
       await click('[data-help="Test triggers"]');
       await evaluate('document.querySelector("#library-search").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))');
       await wait('document.querySelector("[data-help=\'Test triggers\'] + .help-popover").hidden', 'a click elsewhere did not close the help');
@@ -869,24 +891,35 @@ test('workbench at desktop and docked sizes, with keyboard, themes, Markdown and
       await evaluate('[...document.querySelectorAll("dialog[open] button")].find(b => b.textContent === "Add project").click()');
       await wait('document.querySelector(".workspace-detail h2")?.textContent === "demo-app"');
       assert.equal(await evaluate('document.querySelector(".workspace-foot .primary").disabled'), true);
-      // A new project lists no active skills and opens the "Add skills" section, which shows every skill's scope.
-      assert.equal(await evaluate('document.querySelector("[data-add-skills]").open'), true);
+      // A new project lists no active skills and opens + Add skills in a dialog, which shows every skill's scope
+      // and marks Global skills as already active everywhere.
+      await wait('document.querySelector("dialog[open][data-add-skills-dialog] [data-available-skills]")', 'the + Add skills dialog did not open for a new project');
       assert.match(await evaluate('document.querySelector("[data-active-skills]").textContent'), /No skills in this project yet/);
       assert.equal(await evaluate('document.querySelector("[data-available-skills] [data-row-skill=fixture] .scope-badge").textContent'), 'Global');
-      await click('.workspace-skill input[data-skill="fixture"]');
+      assert.equal(await evaluate('document.querySelector("[data-available-skills] [data-already-global=fixture]")?.textContent'), 'Already active everywhere');
+      assert.equal(await evaluate('document.querySelector("[data-add-skill=fixture]").textContent'), 'Add anyway');
+      await click('[data-add-skill="fixture"]');
       await wait('document.querySelector("[data-active-skills] [data-row-skill=fixture] [data-state=new]")', 'the chosen skill did not move to Active');
       assert.equal(await evaluate('document.querySelector("[data-available-skills] [data-row-skill=fixture]")'), null);
+      assert.match(await evaluate('document.querySelector("[data-add-summary]").textContent'), /1 skill added, not saved yet/);
+      await click('[data-add-done]');
+      await wait('!document.querySelector("dialog[open]")');
+      // The old checkbox list and the "Add skills" section at the bottom are gone.
+      assert.equal(await evaluate('document.querySelector(".workspace-detail [data-add-skills], .workspace-detail .workspace-skill input[type=checkbox]")'), null);
       await click('.workspace-targets input[data-target="copilot"]');
       await click('.workspace-foot .primary');
       await until(() => fixture.workspaceUpdate, 'Workspace update was not sent');
       assert.deepEqual(fixture.workspaceUpdate, { skills: ['fixture'], targets: ['claude', 'codex', 'gemini', 'cursor', 'copilot'], keep_local: true, umbrella: false });
       await wait('document.querySelector(".workspace-detail")?.textContent.includes("5 files written")');
-      assert.ok(await evaluate('document.querySelector("[data-active-skills] [data-row-skill=fixture] [data-remove-skill=fixture]") && !document.querySelector("[data-active-skills] [data-state=new]")'),
-        'saved skills are active with a Remove action');
-      assert.equal(await evaluate('document.querySelector("[data-add-skills]").open'), false, 'Add skills collapses once the project has skills');
-      // The chosen skill is also global: flagged, with a one-click switch to Project-only.
-      await wait('document.querySelector(".workspace-skill-flags [data-redundant=fixture]")', 'Redundant badge missing');
-      assert.match(await evaluate('document.querySelector("[data-redundant-summary]").textContent'), /1 skill is also synced globally/);
+      // Saved skills are cards with a real Remove button: its own border and surface, red on hover.
+      assert.deepEqual(await evaluate(`(() => { const remove = document.querySelector("[data-active-skills] .workspace-card[data-row-skill=fixture] [data-remove-skill=fixture]");
+        const style = getComputedStyle(remove);
+        return { button: remove.tagName, text: remove.textContent, border: style.borderTopWidth + " " + style.borderTopStyle, filled: style.backgroundColor !== "rgba(0, 0, 0, 0)",
+          pending: !!document.querySelector("[data-active-skills] [data-state=new]") }; })()`),
+        { button: 'BUTTON', text: 'Remove', border: '1px solid', filled: true, pending: false });
+      // The chosen skill is Global: served from the global folders (no project copy), with a one-click switch to Project-only.
+      await wait('document.querySelector(".workspace-skill-flags [data-served-global=fixture]")', 'Served from Global badge missing');
+      assert.match(await evaluate('document.querySelector("[data-redundant-summary]").textContent'), /1 skill is served from Global/);
       assert.equal(await evaluate('document.querySelector("[data-keep-local]").checked'), true);
       await evaluate('window.__detailBeforeScope = document.querySelector(".workspace-detail")');
       await click('[data-make-project-only="fixture"]');
@@ -897,8 +930,8 @@ test('workbench at desktop and docked sizes, with keyboard, themes, Markdown and
       assert.doesNotMatch(await evaluate('document.querySelector("main").textContent'), /github\/instructions/);
       assert.match(await evaluate('document.querySelector("[data-umbrella-note]")?.textContent ?? ""'), /umbrella folder once/);
       assert.equal(await evaluate('document.querySelector("#projects-screen .page-heading .actions .btn").hidden'), false);
-      // Custom icons and initials appear in the project's skill list.
-      assert.ok(await evaluate('document.querySelector(".workspace-skill .skill-glyph")'), 'project skill rows show badges');
+      // Custom icons and initials appear on the project's skill cards.
+      assert.ok(await evaluate('document.querySelector(".workspace-card .skill-glyph")'), 'project skill cards show badges');
       // Umbrella folder mode: one switch, saved with the project, and the detected subfolders are listed.
       await click('[data-umbrella]');
       await click('.workspace-foot .primary');
@@ -906,8 +939,9 @@ test('workbench at desktop and docked sizes, with keyboard, themes, Markdown and
       await wait('document.querySelectorAll("[data-umbrella-children] .chip").length === 2', 'umbrella children were not listed');
       assert.match(await evaluate('document.querySelector("[data-umbrella-children]").textContent'), /2 subfolders receive the skills.*obby.*tycoon/);
       assert.match(await evaluate('document.querySelector(".workspace-tab small").textContent'), /umbrella, 2 folders/);
-      // Add by tag / source: one click selects every managed skill with a tag (or from a source), Remove all takes them out.
-      await wait('document.querySelector("[data-bulk-picker] [data-bulk-select]")', 'Add by tag / source picker missing');
+      // Add by tag / source lives in the + Add skills dialog: one click selects every managed skill with a tag (or from a source).
+      await click('[data-open-add-skills]');
+      await wait('document.querySelector("dialog[open] [data-bulk-picker] [data-bulk-select]")', 'Add by tag / source picker missing');
       const bulkOptions = await evaluate('[...document.querySelectorAll("[data-bulk-select] option")].map(o => o.value).filter(Boolean)');
       assert.ok(bulkOptions.includes('tag:three') && bulkOptions.includes('source:personal'), 'tags and sources are offered: ' + bulkOptions);
       assert.ok(!bulkOptions.includes('tag:workflow') && !bulkOptions.includes('tag:skillhub'), 'catalog and system skills are never matched');
@@ -918,11 +952,47 @@ test('workbench at desktop and docked sizes, with keyboard, themes, Markdown and
       await click('[data-bulk-add]');
       assert.match(await evaluate('document.querySelector("[data-bulk-status]").textContent'), /Added 2 skills \(#three\)/);
       assert.equal(await evaluate('document.querySelector("[data-bulk-add]").disabled'), true, 'every #three skill is now chosen');
-      assert.deepEqual(await evaluate('[...document.querySelectorAll(".workspace-skill input:checked")].map(i => i.dataset.skill).sort()'), ['conflicted', 'fixture', 'mirrored']);
+      const activeKeys = () => evaluate('[...document.querySelectorAll("[data-active-skills] .workspace-card:not(.is-leaving) [data-remove-skill]")].map(b => b.dataset.removeSkill).sort()');
+      assert.deepEqual(await activeKeys(), ['conflicted', 'fixture', 'mirrored']);
+      await click('[data-add-done]');
+      await wait('!document.querySelector("dialog[open]")');
+      // Active skills: search and tag filter right above the cards, two columns on a wide window.
+      await size(1280, 900, 1);
+      await wait('innerWidth === 1280');
+      assert.equal(await evaluate('getComputedStyle(document.querySelector("[data-active-skills]")).gridTemplateColumns.split(" ").length'), 2);
+      const activeSearch = text => evaluate(`(() => { const box = document.querySelector("[data-active-search]"); box.value = ${JSON.stringify(text)}; box.dispatchEvent(new Event("input")); })()`);
+      await activeSearch('mirror');
+      assert.deepEqual(await evaluate('[...document.querySelectorAll("[data-active-skills] .workspace-card")].map(c => c.dataset.rowSkill)'), ['mirrored']);
+      await activeSearch('zzz-nothing');
+      assert.match(await evaluate('document.querySelector("[data-active-skills]").textContent'), /No active skill matches this search/);
+      await activeSearch('');
+      const tagOptions = await evaluate('[...document.querySelectorAll("[data-active-tag] option")].map(o => o.value)');
+      assert.ok(tagOptions.includes('two'), 'tag filter lists the active skills\' tags: ' + tagOptions);
+      await evaluate('(() => { const s = document.querySelector("[data-active-tag]"); s.value = "two"; s.dispatchEvent(new Event("change")); })()');
+      const tagged = await evaluate('[...document.querySelectorAll("[data-active-skills] .workspace-card")].map(c => c.dataset.rowSkill).sort()');
+      assert.ok(tagged.length >= 1 && tagged.length < 3, 'tag filter narrows the cards: ' + tagged);
+      await evaluate('(() => { const s = document.querySelector("[data-active-tag]"); s.value = ""; s.dispatchEvent(new Event("change")); })()');
+      // Remove marks the card as leaving with a Keep undo, until Save & sync.
+      await click('[data-remove-skill="fixture"]');
+      await wait('document.querySelector(".workspace-card.is-leaving[data-row-skill=fixture] [data-keep-skill=fixture]")', 'Remove did not mark the card');
+      await click('[data-keep-skill="fixture"]');
+      await wait('document.querySelector("[data-remove-skill=fixture]")');
+      // An added skill that was never saved simply leaves again.
+      await click('[data-remove-skill="mirrored"]');
+      await wait('!document.querySelector("[data-active-skills] [data-row-skill=mirrored]")', 'an unsaved skill stayed after Remove');
+      await click('[data-open-add-skills]');
+      await wait('document.querySelector("dialog[open] [data-add-skill=mirrored]")');
+      await click('[data-add-skill="mirrored"]');
+      await click('[data-add-done]');
+      await wait('!document.querySelector("dialog[open]")');
+      await size(480, 600, 1.5);
+      await wait('innerWidth === 480');
+      await click('[data-open-add-skills]');
+      await wait('document.querySelector("dialog[open] [data-bulk-select]")');
       await chooseBulk('tag:two');
       await click('[data-bulk-remove]');
       assert.match(await evaluate('document.querySelector("[data-bulk-status]").textContent'), /Removed 2 skills \(#two\)/);
-      await click('.workspace-foot .primary');
+      await click('[data-add-save]');
       await until(() => fixture.workspaceUpdate?.skills?.join() === 'conflicted', 'Tag selection was not saved: ' + JSON.stringify(fixture.workspaceUpdate));
 
       // Relative times are English whatever the system locale is.

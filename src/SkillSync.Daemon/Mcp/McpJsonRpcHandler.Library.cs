@@ -83,7 +83,7 @@ public sealed partial class McpJsonRpcHandler
             projects = Workspaces.List().Select(project => new
             {
                 project.Id, project.Name, project.Path, project.Exists, project.Skills, project.Targets, project.KeepLocal, project.GitRepo,
-                project.Umbrella, project.Children, also_global = project.AlsoGlobal, project.MissingSkills, project.OffSkills, project.LastSyncedAt,
+                project.Umbrella, project.Children, also_global = project.AlsoGlobal, served_by_umbrella = project.ServedByUmbrella, project.MissingSkills, project.OffSkills, project.LastSyncedAt,
                 issues = project.Issues, shared_with = project.SharedWith, relation = full is null ? null : ProjectRelation(project.Path, full)
             }),
             targets = WorkspaceTargets.All,
@@ -132,7 +132,7 @@ public sealed partial class McpJsonRpcHandler
             made_project_only = scope?.Changed,
             untagged_in_project = UntaggedAmong(project.Skills),
             message = project.AlsoGlobal is { Count: > 0 } alsoGlobal
-                ? $"{alsoGlobal.Count} of these skills are also synced globally, so tools see them twice. Pass make_project_only: true (or call set_skill_scope) to keep them only in projects."
+                ? $"{alsoGlobal.Count} of these skills are Global, so they are served from the tools' global folders and no project copy is written. Pass make_project_only: true (or call set_skill_scope) to deliver them only in projects."
                 : project.KeepLocal && project.GitRepo ? "Written and kept out of Git through .git/info/exclude." : "Written."
         }, SnakeJson);
     }

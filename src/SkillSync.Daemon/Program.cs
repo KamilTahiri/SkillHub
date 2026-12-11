@@ -326,7 +326,12 @@ public static class Program
         builder.Services.AddSingleton<IDesktopStartup>(services => services.GetRequiredService<InstallManager>());
         builder.Services.AddSingleton<SyncEngine>();
         builder.Services.AddSingleton<DesktopPreferencesStore>();
-        builder.Services.AddSingleton<SkillImporterService>();
+        builder.Services.AddSingleton(sp =>
+        {
+            var importer = new SkillImporterService(sp.GetRequiredService<SyncEngine>());
+            GitHubCredentialsHost.Configure(importer.GitHub, new ProcessCommandRunner());
+            return importer;
+        });
         builder.Services.AddSingleton<WorkspaceService>();
         builder.Services.AddSingleton<SkillPackService>();
         builder.Services.AddSingleton<IClaudeDesktopProcesses, WindowsClaudeDesktopProcesses>();

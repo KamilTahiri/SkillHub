@@ -83,6 +83,7 @@ public sealed class ReleaseEightTests : IDisposable
         {
             Name = "roblox-ui", Title = "Roblox UI", Description = "Roblox HUD layouts. Use when building Roblox UI.", InstructionsMarkdown = "Body."
         }, "test");
+        await TestSkillScopes.AllProjectOnlyAsync(engine);
         var umbrella = Path.Combine(_projects, "Roblox Games");
         var obby = Path.Combine(umbrella, "obby");
         var tycoon = Path.Combine(umbrella, "tycoon");
@@ -146,6 +147,7 @@ public sealed class ReleaseEightTests : IDisposable
             {
                 Name = name, Title = CanonicalSkillModel.HumanizeSlug(name), Description = "Roblox notes. Use when building Roblox games.", InstructionsMarkdown = "Body."
             }, "test");
+        await TestSkillScopes.AllProjectOnlyAsync(engine);
         var umbrella = Path.Combine(_projects, "Games");
         var children = Enumerable.Range(1, 10).Select(index => $"Game {index:00}").Append("Zombie Night").ToArray();
         foreach (var child in children) Directory.CreateDirectory(Path.Combine(umbrella, child));
@@ -209,6 +211,7 @@ public sealed class ReleaseEightTests : IDisposable
         {
             Name = "roblox-luau", Title = "Roblox Luau", Description = "Luau notes. Use when scripting Roblox.", InstructionsMarkdown = "Body."
         }, "test");
+        await TestSkillScopes.AllProjectOnlyAsync(engine);
         var umbrella = Path.Combine(_projects, "Games");
         var children = Enumerable.Range(1, 8).Select(index => $"Game {index:00}").ToArray();
         foreach (var child in children) Directory.CreateDirectory(Path.Combine(umbrella, child, "src"));

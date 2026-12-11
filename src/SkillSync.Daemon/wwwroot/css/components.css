@@ -1988,7 +1988,6 @@ dialog.wide-dialog { width: min(980px, calc(100% - 24px)); }
 .bulk-picker .select { flex: 1 1 220px; min-width: 0; max-width: 360px; }
 .bulk-picker .bulk-status { flex-basis: 100%; }
 .bulk-picker .bulk-status:empty { display: none; }
-.workspace-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .umbrella-children { display: grid; gap: 8px; margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--raised); }
 .umbrella-children .chips { list-style: none; margin: 0; padding: 0; }
 .umbrella-children .chip { display: inline-flex; align-items: center; gap: 4px; }
@@ -2099,7 +2098,20 @@ dialog.onboarding { width: min(640px, calc(100vw - 32px)); padding: 0; }
 
 /* Library health: always-loaded budget meter, scope badges, library audit and trigger tester. */
 .library-health-row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
-.health-action { display: inline-flex; align-items: center; gap: 4px; }
+/* Split button: one shared frame, the main action and its "?" separated by a hairline divider.
+   Each half keeps its own hover and focus ring; the frame lifts as one control. */
+.health-action.split-button {
+  display: inline-flex; align-items: stretch; gap: 0;
+  border: 1px solid var(--line); border-radius: 9px; background: var(--surface-1); box-shadow: var(--e1);
+  transition: box-shadow 140ms var(--ease), border-color 140ms var(--ease);
+}
+.health-action.split-button:hover { box-shadow: var(--e2); }
+.split-button > .btn { border: 0; border-radius: 8px 0 0 8px; box-shadow: none; background: transparent; }
+.split-button > .btn:hover:not(:disabled) { transform: none; box-shadow: none; background: var(--surface-2); }
+.split-button > .help-anchor { border-left: 1px solid color-mix(in srgb, var(--line) 65%, transparent); }
+.split-button .help-button { width: 30px; height: 100%; min-height: 29px; border: 0; border-radius: 0 8px 8px 0; background: transparent; }
+.split-button .help-button:hover, .split-button .help-button[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent); }
+.split-button > .btn:focus-visible, .split-button .help-button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; position: relative; z-index: 1; }
 /* Narrow windows: every toolbar row fills the width instead of leaving ragged gaps. */
 @media (max-width: 560px) {
   .library-search-row .sort-select { flex: 1 1 auto; }
@@ -2329,3 +2341,53 @@ dialog.reader-dialog {
   font-size: .95rem;
 }
 .collection-note .ui-icon { flex: none; width: 17px; height: 17px; color: var(--accent); }
+
+/* Settings → Connections: optional GitHub sign-in for Explore. */
+.github-access { margin-top: 14px; }
+.github-access .check-row { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.github-access > .stack { padding: 0 16px 16px 67px; }
+.github-access .settings-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px; }
+.github-access .settings-row > .row { display: flex; gap: 8px; margin-top: 1.75rem; }
+@media (max-width: 560px) {
+  .github-access > .stack { padding: 0 12px 14px; }
+  .github-access .settings-row { grid-template-columns: minmax(0, 1fr); }
+  .github-access .settings-row > .row { margin-top: 0; }
+}
+
+/* Projects 1.11: active skills as compact cards (two columns when there is room), a real Remove button,
+   search + tag filter above the grid, + Add skills in a dialog and a footer that stays in reach. */
+.workspace-active-tools { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.workspace-active-tools .input { flex: 1 1 240px; }
+.workspace-active-tools .select { width: auto; flex: none; }
+.workspace-cards { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 1100px) { .workspace-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.workspace-card {
+  display: grid; gap: 8px; align-content: start; min-width: 0; padding: 10px 10px 10px 12px;
+  border: 1px solid var(--hairline); border-radius: 10px; background: var(--surface-1); box-shadow: var(--e1);
+  transition: background 120ms var(--ease), box-shadow 120ms var(--ease), border-color 120ms var(--ease);
+}
+.workspace-card:hover, .workspace-card:focus-within { background: var(--surface-2); box-shadow: var(--e2); border-color: var(--line); }
+.workspace-card.warning { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
+.workspace-card.is-inherited { border-style: dashed; box-shadow: none; }
+.workspace-card.is-leaving .workspace-skill-text strong { text-decoration: line-through; color: var(--muted); }
+.workspace-card-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: start; }
+.workspace-card-head .skill-glyph { flex: none; grid-row: auto; }
+.workspace-card .workspace-skill-text small { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; overflow: hidden; }
+.workspace-card-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.workspace-card-meta .workspace-skill-flags { margin-top: 0; }
+.btn.workspace-remove { border: 1px solid var(--line); background: var(--surface-1); color: var(--text); box-shadow: var(--e1); }
+.btn.workspace-remove:hover:not(:disabled) { color: var(--error); border-color: color-mix(in srgb, var(--error) 55%, var(--line)); background: color-mix(in srgb, var(--error) 12%, var(--surface-1)); }
+.btn.workspace-remove:focus-visible { outline: 2px solid var(--error); outline-offset: 1px; }
+.redundant-badge[data-served-global] { color: var(--accent); background: var(--accent-soft); }
+.state-badge[data-state="global"] { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+.workspace-row.is-global .workspace-skill-text strong { color: var(--secondary); }
+.workspace-note { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line)); border-radius: 10px; background: var(--accent-soft); }
+.workspace-note p { margin: 0; }
+.workspace-note .btn { justify-self: start; }
+.workspace-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid var(--hairline); }
+/* Unsaved changes keep Save & sync in reach while scrolling through many skills. */
+.workspace-foot[data-pending="true"] { position: sticky; bottom: 0; z-index: 2; background: var(--surface); border-top-color: var(--accent); }
+.workspace-foot[data-pending="true"] .field-help { display: none; }
+dialog.workspace-add-dialog { width: min(820px, calc(100% - 24px)); }
+dialog.workspace-add-dialog .workspace-available { max-height: min(56vh, 620px); }
+dialog.workspace-add-dialog .dialog-foot [data-add-summary] { margin-right: auto; }

@@ -76,7 +76,8 @@ public sealed record WorkspaceStatus(
     [property: JsonPropertyName("off_skills")] IReadOnlyList<string>? OffSkills = null,
     [property: JsonPropertyName("umbrella")] bool Umbrella = false,
     [property: JsonPropertyName("children")] IReadOnlyList<string>? Children = null,
-    [property: JsonPropertyName("shared_with")] IReadOnlyList<SharedProject>? SharedWith = null);
+    [property: JsonPropertyName("shared_with")] IReadOnlyList<SharedProject>? SharedWith = null,
+    [property: JsonPropertyName("served_by_umbrella")] IReadOnlyList<string>? ServedByUmbrella = null);
 
 /// <summary>
 /// Another project that writes into the same folder: the umbrella above a project registered in one of its subfolders, or
@@ -384,6 +385,7 @@ public sealed partial class WorkspaceService : IDisposable
         try
         {
             var record = Read(id);
+            var childrenBefore = ChildProjects(record);
             if (skills is not null)
                 record.Skills = skills.Select(ProviderDiscoveryService.NormalizeSlug).Where(slug => slug.Length > 0)
                     .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToList();
@@ -398,6 +400,7 @@ public sealed partial class WorkspaceService : IDisposable
             var watchChanged = umbrella is not null && (record.Umbrella == true) != umbrella.Value;
             if (umbrella is not null) record.Umbrella = umbrella.Value ? true : null;
             await ProjectAsync(record, ct).ConfigureAwait(false);
+            await ReprojectChildrenAsync(record, ct, childrenBefore).ConfigureAwait(false);
             if (watchChanged) RefreshUmbrellaWatchers();
             return Status(record);
         }
@@ -414,6 +417,7 @@ public sealed partial class WorkspaceService : IDisposable
         {
             var record = Read(id);
             await ProjectAsync(record, ct, focus).ConfigureAwait(false);
+            await ReprojectChildrenAsync(record, ct).ConfigureAwait(false);
             return Status(record);
         }
         finally { _gate.Release(); }
@@ -473,6 +477,10 @@ public sealed partial class WorkspaceService : IDisposable
             model.Name = slug;
             foreach (var target in record.Targets)
             {
+                // Highest scope wins: a Global skill already reaches this tool from its global folder, so a project copy
+                // would only make the tool list it twice. The project keeps the choice (the copy returns when the skill
+                // turns Project-only) and the status reports it as served from Global.
+                if (IsGlobalFor(model, target)) continue;
                 // Project folders as each tool documents them: skill folders where the tool supports on-demand skills,
                 // one rule file per skill for Cline (.clinerules/) and Roo Code (.roo/rules/), which load rules into every task.
                 var folder = target switch
@@ -512,6 +520,23 @@ public sealed partial class WorkspaceService : IDisposable
         return files;
     }
 
+    /// <summary>True when the tools already load this skill from their global folders (Global scope, synced, listed).</summary>
+    public static bool ServedGlobally(CanonicalSkillModel model) => !model.IsCatalogOnly && ContextBudget.SkillTokens(model) > 0;
+
+    /// <summary>True when global sync already delivers this skill to the tool behind a project target.</summary>
+    public static bool IsGlobalFor(CanonicalSkillModel model, string target) => model.IsGlobal && target switch
+    {
+        "claude" => model.Targets.Claude.Enabled,
+        "codex" => model.Targets.Codex.Enabled,
+        "gemini" => model.Targets.Gemini.Enabled,
+        "cursor" => model.Targets.Cursor.Enabled,
+        "copilot" => model.Targets.Copilot.Enabled,
+        "windsurf" => model.Targets.Windsurf.Enabled,
+        "cline" => model.Targets.Cline.Enabled,
+        "roocode" => model.Targets.RooCode.Enabled,
+        _ => false
+    };
+
     private async Task ProjectAsync(WorkspaceRecord record, CancellationToken ct, string? focus = null)
     {
         var issues = new List<WorkspaceIssue>();
@@ -529,7 +554,11 @@ public sealed partial class WorkspaceService : IDisposable
         var previousChildren = OwnedChildren(record);
         // An umbrella and a project registered in one of its subfolders write into the same folder: their skills merge
         // there, and neither overwrites as "foreign" nor deletes a copy the other still wants.
-        var shared = NeighbourFiles(record);
+        var shared = NeighbourFiles(record, desired.Keys.Select(key => Path.GetFullPath(SkillPaths.Resolve(record.Path, key))).ToHashSet(StringComparer.OrdinalIgnoreCase));
+        // Highest layer wins: a file the umbrella above already delivers into this folder belongs to the umbrella, so
+        // this project does not claim (or rewrite) it; a copy it owned before is handed over below.
+        foreach (var key in desired.Keys.Where(key => shared.Above.Contains(Path.GetFullPath(SkillPaths.Resolve(record.Path, key)))).ToArray())
+            desired.Remove(key);
 
         foreach (var (relative, content) in desired)
         {
@@ -658,26 +687,61 @@ public sealed partial class WorkspaceService : IDisposable
         }
     }
 
-    private sealed record SharedFiles(Dictionary<string, string> Owned, HashSet<string> Wanted)
+    private sealed record SharedFiles(Dictionary<string, string> Owned, HashSet<string> Wanted, HashSet<string> Above)
     {
         /// <summary>The file on disk is exactly what a neighbouring project wrote, so it is SkillHub's and may be replaced.</summary>
         public bool IsTheirs(string path, string hash) => Owned.TryGetValue(Path.GetFullPath(path), out var theirs) && theirs == hash;
     }
 
-    /// <summary>The files neighbouring projects own (with the hash they wrote) and the files they currently want, by full path.</summary>
-    private SharedFiles NeighbourFiles(WorkspaceRecord record)
+    /// <summary>
+    /// The files neighbouring projects own (with the hash they wrote), the files they currently want and, of those, the
+    /// ones an umbrella above <paramref name="record"/> delivers, by full path. A subfolder project below an umbrella
+    /// record does not want what <paramref name="mine"/> (the umbrella's own files) already covers.
+    /// </summary>
+    private SharedFiles NeighbourFiles(WorkspaceRecord record, IReadOnlySet<string>? mine = null)
     {
         var owned = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var wanted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (other, _) in Neighbours(record))
+        var above = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (other, relation) in Neighbours(record))
         {
             if (!Directory.Exists(other.Path)) continue;
             foreach (var (relative, hash) in other.Owned)
                 owned[Path.GetFullPath(SkillPaths.Resolve(other.Path, relative))] = hash;
             foreach (var relative in ExpandUmbrella(other, DesiredFiles(other, [])).Keys)
-                wanted.Add(Path.GetFullPath(SkillPaths.Resolve(other.Path, relative)));
+            {
+                var full = Path.GetFullPath(SkillPaths.Resolve(other.Path, relative));
+                if (relation == "subfolder_project" && mine is not null && mine.Contains(full)) continue;
+                wanted.Add(full);
+                if (relation == "umbrella") above.Add(full);
+            }
         }
-        return new SharedFiles(owned, wanted);
+        return new SharedFiles(owned, wanted, above);
+    }
+
+    private IReadOnlyList<string> ChildProjects(WorkspaceRecord record) =>
+        Neighbours(record).Where(item => item.Relation == "subfolder_project").Select(item => item.Other.Id).ToArray();
+
+    /// <summary>Skills of this project that an umbrella above delivers into its folder, so the project itself writes no copy.</summary>
+    private IReadOnlyList<string> ServedByUmbrella(WorkspaceRecord record)
+    {
+        var above = Neighbours(record).Where(item => item.Relation == "umbrella")
+            .SelectMany(item => item.Other.Skills).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return record.Skills.Where(key => above.Contains(key) && _engine.GetSkill(key) is { } model && !ServedGlobally(model)).ToArray();
+    }
+
+    /// <summary>After an umbrella changes, the projects in its subfolders claim (or hand back) the copies it no longer (or now) delivers.</summary>
+    private async Task ReprojectChildrenAsync(WorkspaceRecord record, CancellationToken ct, IReadOnlyList<string>? alsoIds = null)
+    {
+        foreach (var id in ChildProjects(record).Concat(alsoIds ?? []).Distinct(StringComparer.Ordinal).ToArray())
+        {
+            WorkspaceRecord child;
+            try { child = Read(id); }
+            catch (Exception error) when (error is KeyNotFoundException or IOException or System.Text.Json.JsonException) { continue; }
+            if (!Directory.Exists(child.Path)) continue;
+            try { await ProjectAsync(child, ct).ConfigureAwait(false); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
     }
 
     /// <summary>
@@ -755,8 +819,8 @@ public sealed partial class WorkspaceService : IDisposable
         var issues = _issues.GetValueOrDefault(record.Id) ?? [];
         var models = record.Skills.Select(key => (Key: key, Model: _engine.GetSkill(key))).ToArray();
         var missing = models.Where(item => item.Model is null).Select(item => item.Key).ToArray();
-        // Chosen here and also delivered to the tools' global folders: the tools see two copies.
-        var alsoGlobal = models.Where(item => item.Model is { } model && ContextBudget.SkillTokens(model) > 0).Select(item => item.Key).ToArray();
+        // Chosen here but Global: served from the tools' global folders, so no project copy is written.
+        var alsoGlobal = models.Where(item => item.Model is { } model && ServedGlobally(model)).Select(item => item.Key).ToArray();
         var off = models.Where(item => item.Model?.Scope == CanonicalSkillModel.ScopeOff).Select(item => item.Key).ToArray();
         var exists = Directory.Exists(record.Path);
         var umbrella = record.Umbrella == true;
@@ -766,7 +830,7 @@ public sealed partial class WorkspaceService : IDisposable
         var shared = Neighbours(record).Select(item => new SharedProject(item.Other.Id, item.Other.Name, item.Other.Path, item.Relation, item.Other.Skills)).ToList();
         return new WorkspaceStatus(record.Id, record.Name, record.Path, exists, record.Skills, record.Targets,
             record.Owned.Count, record.LastSyncedAt, issues, missing, record.KeepLocal != false,
-            git, alsoGlobal, off, umbrella, children, shared.Count > 0 ? shared : null);
+            git, alsoGlobal, off, umbrella, children, shared.Count > 0 ? shared : null, ServedByUmbrella(record));
     }
 
     private string RecordPath(string id)

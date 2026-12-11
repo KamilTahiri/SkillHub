@@ -482,6 +482,27 @@ public static class SkillRestEndpoints
         api.MapPost("/community/sources/remove", async (CommunitySourceRequest request, SkillImporterService importer, CancellationToken ct) =>
             Results.Ok(new { repositories = await importer.UnpinSourceAsync(request.Repo ?? string.Empty, ct).ConfigureAwait(false) }));
 
+        // 5c'. Optional GitHub sign-in for Explore (60 → 5,000 REST requests an hour). The token never leaves this API.
+        api.MapGet("/github-auth", (SkillImporterService importer) => Results.Ok(importer.GitHub.Status()));
+        api.MapPost("/github-auth", async (GitHubAuthRequest request, SkillImporterService importer, CancellationToken ct) =>
+        {
+            try
+            {
+                if (request.ClearToken == true) importer.GitHub.ClearToken();
+                if (!string.IsNullOrWhiteSpace(request.Token)) importer.GitHub.SaveToken(request.Token);
+                if (request.UseGhCli is { } useCli)
+                {
+                    importer.GitHub.SetUseGhCli(useCli);
+                    if (useCli) await importer.GitHub.GetTokenAsync(ct).ConfigureAwait(false);
+                }
+                return Results.Ok(importer.GitHub.Status());
+            }
+            catch (Exception error) when (error is ArgumentException or InvalidOperationException or IOException)
+            {
+                return Results.BadRequest(new { error = error.Message });
+            }
+        });
+
         // 5d. Browse or Search Community Skills in GitHub / skills.sh
         api.MapGet("/community/skills", async (string? repo, string? q, int? offset, int? limit, SkillImporterService importer, CancellationToken ct) =>
         {
@@ -746,3 +767,8 @@ internal sealed record BooleanPreferenceRequest(bool? Enabled);
 internal sealed record ResolveDestinationRequest(string Path, string Version, string Action);
 
 public sealed record CommunitySourceRequest([property: System.Text.Json.Serialization.JsonPropertyName("repo")] string? Repo);
+
+public sealed record GitHubAuthRequest(
+    [property: System.Text.Json.Serialization.JsonPropertyName("token")] string? Token,
+    [property: System.Text.Json.Serialization.JsonPropertyName("clear_token")] bool? ClearToken,
+    [property: System.Text.Json.Serialization.JsonPropertyName("use_gh_cli")] bool? UseGhCli);

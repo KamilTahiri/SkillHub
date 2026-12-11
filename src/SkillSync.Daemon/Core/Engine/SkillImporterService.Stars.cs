@@ -54,7 +54,9 @@ public sealed partial class SkillImporterService
             if (cached?.ETag is { } etag) request.Headers.TryAddWithoutValidation("If-None-Match", etag);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(6));
+            await GitHub.ApplyAsync(request, timeout.Token).ConfigureAwait(false);
             using var response = await _http.SendAsync(request, timeout.Token).ConfigureAwait(false);
+            GitHub.Observe(response);
             StarsEntry entry;
             if (response.StatusCode == HttpStatusCode.NotModified && cached is not null) entry = cached with { FetchedAt = DateTimeOffset.UtcNow };
             else if (response.IsSuccessStatusCode)
@@ -87,13 +89,18 @@ public sealed partial class SkillImporterService
         finally { _starsFile.Release(); }
     }
 
-    /// <summary>Adds stars to listing rows: cached values for every row, fresh lookups for the first few repositories only.</summary>
+    /// <summary>
+    /// Adds stars to listing rows: cached values for every row, fresh lookups for the first few repositories only.
+    /// skills.sh rows never trigger a lookup: the directory's own payload (installs) is enough for a list, and a page of
+    /// skills.sh results spans dozens of repositories. Their stars are fetched once a skill is opened.
+    /// </summary>
     public async Task<IReadOnlyList<CommunitySkillSummary>> WithStarsAsync(IReadOnlyList<CommunitySkillSummary> rows, int fetchLimit = 8, CancellationToken ct = default)
     {
-        var repos = rows.Select(row => row.Repo).Where(repo => repo.Count(c => c == '/') == 1 && !repo.StartsWith("local/", StringComparison.OrdinalIgnoreCase))
+        var repos = rows.Where(row => !string.Equals(row.Source, SkillsShDirectory.SourceId, StringComparison.OrdinalIgnoreCase)).Select(row => row.Repo).Where(repo => repo.Count(c => c == '/') == 1 && !repo.StartsWith("local/", StringComparison.OrdinalIgnoreCase))
             .Distinct(StringComparer.OrdinalIgnoreCase).Take(fetchLimit).ToArray();
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(TimeSpan.FromSeconds(4));
+        if (repos.Length > 0)
         try { await Task.WhenAll(repos.Select(repo => GetStarsAsync(repo, budget.Token))).ConfigureAwait(false); }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
         return rows.Select(row => CachedStars(row.Repo) is { } stars ? row with { Stars = stars } : row).ToArray();

@@ -75,6 +75,7 @@ public sealed class ProjectTagSelectionTests : IDisposable
     public async Task SetProjectSkillsAttachesAndDetachesWholeTagsAndSources()
     {
         await using var engine = await LibraryAsync();
+        await TestSkillScopes.AllProjectOnlyAsync(engine);
         var rpc = await Initialized(engine);
         var project = Path.Combine(_projects, "game");
         Directory.CreateDirectory(project);

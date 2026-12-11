@@ -387,7 +387,15 @@ export function createExplore(root, app) {
     const total = remote ? Math.max(remoteTotal, items.length) : filtered.length;
     const shown = () => remote ? items.length : Math.min(visibleCount, filtered.length);
     const countLine = h('span', { class: 'explore-count-text' });
+    // With an empty search box skills.sh shows its featured feed (the most-installed skills across common topics),
+    // not the whole directory; say so, or typing a word that returns far more results looks like a bug.
+    const featured = remote && search.value.trim().length < 2;
     const updateCount = () => {
+      if (featured) {
+        countLine.textContent = (shown() < total ? 'Showing ' + shown() + ' of ' + total : total) +
+          ' featured skills from skills.sh — type to search the full directory';
+        return;
+      }
       const noun = total === 1 ? ' result' : ' results';
       countLine.textContent = shown() < total
         ? 'Showing ' + shown() + ' of ' + total + noun + (remote ? ' from skills.sh' : '') + ' — scroll to load more'

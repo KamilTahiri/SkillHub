@@ -157,6 +157,7 @@ public sealed class TagsAndProjectLifecycleTests : IDisposable
     public async Task OneSkillServesSeveralProjectsIndependently()
     {
         await using var engine = await LibraryAsync();
+        await TestSkillScopes.AllProjectOnlyAsync(engine);
         var (rpc, _) = await Initialized(engine);
         var modelling = Path.Combine(_projects, "3d-modelling");
         var games = Path.Combine(_projects, "roblox-games");
@@ -192,6 +193,7 @@ public sealed class TagsAndProjectLifecycleTests : IDisposable
     public async Task CreateProjectRegistersWithDefaultsAndIsIdempotent()
     {
         await using var engine = await LibraryAsync();
+        await TestSkillScopes.AllProjectOnlyAsync(engine);
         var (rpc, _) = await Initialized(engine);
         var folder = Path.Combine(_projects, "new-game");
         await Call(rpc, "create_project", new { path = folder }, expectError: true);
@@ -250,7 +252,7 @@ public sealed class TagsAndProjectLifecycleTests : IDisposable
         var core = skills.Single(skill => skill!["slug"]!.GetValue<string>() == "blender-core")!;
         Assert.True(core["also_global"]!.GetValue<bool>());
         Assert.Contains(Strings(inside["warnings"]), warning => warning.Contains(".git boundary") && warning.Contains("Antigravity IDE"));
-        Assert.Contains(Strings(inside["warnings"]), warning => warning.Contains("also synced globally") && warning.Contains("blender-core"));
+        Assert.Contains(Strings(inside["warnings"]), warning => warning.Contains("served from the global folders") && warning.Contains("blender-core"));
         Assert.Contains("ask the user", inside["guidance"]!.GetValue<string>());
         Assert.Contains("blender-core", Strings(inside["global_skills"]));
         Assert.DoesNotContain("roblox-ui", Strings(inside["global_skills"]));
@@ -281,6 +283,7 @@ public sealed class TagsAndProjectLifecycleTests : IDisposable
     public async Task TwoProjectsInOneRepositoryKeepTheirOwnExcludeBlocks()
     {
         await using var engine = await LibraryAsync();
+        await TestSkillScopes.AllProjectOnlyAsync(engine);
         var (rpc, _) = await Initialized(engine);
         var repo = Path.Combine(_projects, "monorepo");
         Directory.CreateDirectory(Path.Combine(repo, ".git", "info"));

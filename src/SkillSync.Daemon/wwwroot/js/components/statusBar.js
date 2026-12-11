@@ -102,7 +102,43 @@ export function createSettings(root, app) {
           h('div', {}, h('strong', {}, group.label, ' ', experimentalBadge(group.id)),
             h('p', { class: 'muted' }, EXPERIMENTAL.has(group.id)
               ? 'Install ' + group.label + ' and SkillHub syncs skills to its documented folders. ' + EXPERIMENTAL_NOTE
-              : 'Install ' + group.label + ' and SkillHub can connect it from here.')))))));
+              : 'Install ' + group.label + ' and SkillHub can connect it from here.')))))),
+      githubAccess());
+  }
+
+  // Optional GitHub sign-in for Explore. Browsing works anonymously (skills.sh, tarballs and raw files do not use the
+  // GitHub API quota); a token only raises the limit for stars and fallbacks from 60 to 5,000 requests an hour.
+  function githubAccess() {
+    const body = h('div', { class: 'stack' }, h('p', { class: 'muted', role: 'status' }, 'Checking GitHub access…'));
+    const card = h('section', { class: 'connection-card github-access', 'aria-label': 'GitHub access', id: 'github-access' },
+      h('header', { class: 'connection-head' },
+        h('span', { class: 'provider-mark' }, icon('plug')),
+        h('div', { class: 'connection-title' }, h('h2', {}, 'GitHub access for Explore'),
+          h('p', { class: 'muted' }, 'Optional. Explore reads skills without the GitHub API quota; signing in only lifts the limit for star counts and fallbacks from 60 to 5,000 requests an hour.'))),
+      body);
+    const render = status => {
+      const signedIn = status.mode !== 'anonymous';
+      const quota = status.rate_remaining != null && status.rate_limit != null
+        ? status.rate_remaining + ' of ' + status.rate_limit + ' API requests left this hour' : 'No GitHub API request made yet';
+      const token = h('input', { class: 'input', type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: 'ghp_… or github_pat_…', 'aria-label': 'GitHub token' });
+      const cli = h('input', { type: 'checkbox', checked: status.use_gh_cli });
+      const save = data => api.setGithubAuth(data).then(next => { render(next); notify('GitHub access updated.'); });
+      fill(body,
+        h('p', {}, h('span', { class: 'status-badge ' + (signedIn ? 'ok' : 'muted') }, h('span', { class: 'status-badge-dot', 'aria-hidden': 'true' }),
+          status.mode === 'token' ? 'Signed in with a saved token' : status.mode === 'gh-cli' ? 'Using the GitHub CLI sign-in' : 'Anonymous'),
+          ' ', h('span', { class: 'muted' }, quota)),
+        status.gh_cli_error && errorText(status.gh_cli_error),
+        h('label', { class: 'check-row' }, cli, h('span', {}, 'Use my GitHub CLI sign-in (', h('code', {}, 'gh auth token'), ')')),
+        status.can_store_token && h('div', { class: 'settings-row' },
+          field(status.token_saved ? 'Replace saved token' : 'Personal access token', token,
+            'A fine-grained token with no permissions is enough. It is stored encrypted for your Windows account and only sent to api.github.com.'),
+          h('div', { class: 'row' },
+            button('Save token', event => busy(event.currentTarget, () => save({ token: token.value })), 'small', { id: 'github-token-save' }),
+            status.token_saved && button('Remove token', event => busy(event.currentTarget, () => save({ clear_token: true })), 'small danger'))));
+      cli.addEventListener('change', () => busy(cli, () => save({ use_gh_cli: cli.checked })));
+    };
+    api.githubAuth().then(render).catch(error => fill(body, errorText(error.message)));
+    return card;
   }
 
   function groupState(group) {

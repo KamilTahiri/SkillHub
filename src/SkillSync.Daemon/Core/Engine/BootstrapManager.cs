@@ -10,11 +10,11 @@ public static class BootstrapManager
         {
             Name = SyncEngine.BootstrapSkillName,
             Title = "SkillHub Bootstrap Protocol",
-            Version = "1.10.0",
+            Version = "1.11.0",
             SourceCategory = "system",
             OriginProvider = "SkillHub System",
             Description = "Mandatory protocol for creating, reading, updating, tagging, importing, or deleting AI agent skills and rules across all local AI environments (Claude, Gemini/Antigravity, OpenAI Codex, and Cursor) via the SkillHub MCP server.",
-            WhenToUse = "ALWAYS activate whenever the user asks to create, update, delete, list, tag or import skills, toggles provider sync, starts work in a Roblox, Blender or other domain-specific project, or modifies files inside ~/.claude/skills, ~/.gemini/skills, ~/.codex/skills, ~/.agents/skills, or .cursor/rules. Read the full SKILL.md before calling any SkillHub tool.",
+            WhenToUse = "ALWAYS activate whenever the user asks to create, update, delete, list, tag or import skills, toggles provider sync, asks to run a library audit or test which skill triggers for a prompt, starts work in a Roblox, Blender or other domain-specific project, or modifies files inside ~/.claude/skills, ~/.gemini/skills, ~/.codex/skills, ~/.agents/skills, or .cursor/rules. Read the full SKILL.md before calling any SkillHub tool.",
             SummaryShort = "Mandatory skill management protocol: use SkillHub MCP tools (list_skills, get_skill, create_skill, update_skill, delete_skill, manage_skill_tags, prepare_skill_import, apply_skill_import) for all skill operations.",
             Tags = ["system", "skillhub", "meta-skill"],
             Targets = new SkillTargetsConfig
@@ -126,7 +126,8 @@ public static class BootstrapManager
                    - **Working outside a project folder** (started in the user folder, an umbrella parent or another repository) and the user names a project or domain ("the VampireAmongUs game", "my Blender work"): call `list_projects` (optionally with `path`) or `inspect_project_skills` with `project: "<name>"`. Project-only skills are not on disk there, so load the matching ones with `get_skill` before you work.
                    - An umbrella and a project registered in one of its subfolders merge in that subfolder: it receives both skill sets (`shared_with` in `list_projects`), and removing a skill from one never deletes a copy the other still delivers.
                    - One skill can serve many projects: attaching it to a second project never changes the first, edits reach every project that uses it, and removing it from one project leaves the others alone.
-                   - "Audit my skills" → `lint_library` (collisions, missing companion skills, over-long descriptions, budget). After changing a description, check it with `test_skill_trigger` and a realistic prompt.
+                   - "Run a library audit" / "audit my skills" → call `lint_library` right away (collisions, missing companion skills, over-long descriptions, budget); never read skill files for this.
+                   - "Test triggers for X" / "which skill would load for X?" → call `test_skill_trigger` with X as `prompt` (`include_project_only: true` inside a project). Each candidate lists its `matched_terms` (the why) and `verdict`; ties mean competing descriptions. Re-run it after changing a description.
 
                 8. **SUGGEST PROJECT-ONLY PROACTIVELY FOR SKILLS ALREADY IN THE LIBRARY (one short sentence, never act without a yes):**
                    - New imports are placed in the import call itself (section 11). **For existing global packs** (a game engine such as Roblox or Unity, a 3D tool such as Blender, game dev, one framework or client stack), or whenever `get_context_budget` reports `warning` or `over`: suggest moving the niche packs to Project-only, naming the pack and the tokens it saves, e.g. "This Roblox pack adds ~2.2k tokens to every chat. Make it Project-only so it loads only in your Roblox repos?" On a yes → `set_skill_scope` with `scope: "project"` and that `source` or `tag`. General-purpose skills (git, testing, writing, UI basics) stay global.

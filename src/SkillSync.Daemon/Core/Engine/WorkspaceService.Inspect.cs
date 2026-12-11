@@ -117,7 +117,7 @@ public sealed partial class WorkspaceService
         }
         var also = skills.Where(skill => skill.AlsoGlobal).Select(skill => skill.Slug).ToList();
         if (also.Count > 0)
-            warnings.Add($"{also.Count} chosen skill(s) are also synced globally, so tools see them twice: {string.Join(", ", also)}. Suggest Project-only (set_skill_scope).");
+            warnings.Add($"{also.Count} chosen skill(s) are Global, so they are served from the global folders and no project copy is written: {string.Join(", ", also)}. Suggest Project-only (set_skill_scope) if they belong only here.");
 
         var owned = records.SelectMany(item => item.Record.Owned.Keys.Select(relative =>
             Path.GetFullPath(Path.Combine(item.Root, relative)))).ToHashSet(StringComparer.OrdinalIgnoreCase);

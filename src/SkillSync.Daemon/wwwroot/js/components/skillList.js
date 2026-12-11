@@ -114,7 +114,7 @@ export function createLibrary(root, app) {
   collectionView.addEventListener('animationend', () => collectionView.classList.remove('collection-enter'));
   const budget = createBudgetMeter(app);
   const healthRow = h('div', { class: 'library-health-row', role: 'group', 'aria-label': 'Library health' }, budget.element,
-    h('span', { class: 'health-action' },
+    h('span', { class: 'health-action split-button', role: 'group', 'aria-label': 'Run Library Audit' },
       button([icon('check'), 'Run Library Audit'], () => showLibraryAudit(app), 'small', { id: 'library-audit' }),
       helpButton('Run Library Audit', {
         what: 'Checks your whole library without calling any AI: skills whose triggers overlap so an agent cannot tell them apart, ' +
@@ -122,7 +122,7 @@ export function createLibrary(root, app) {
           '(some tools cut them off), files a skill links to that are missing, and how many tokens your global skills add to every chat.',
         when: 'After importing or creating skills, after big edits, or when the context budget turns amber or red.'
       })),
-    h('span', { class: 'health-action' },
+    h('span', { class: 'health-action split-button', role: 'group', 'aria-label': 'Test triggers' },
       button([icon('search'), 'Test triggers'], () => showTriggerTester(app), 'small', { id: 'trigger-tester' }),
       helpButton('Test triggers', {
         what: 'Type a prompt you would give an AI, and SkillHub shows which skills an agent would most likely load for it, ranked by how ' +

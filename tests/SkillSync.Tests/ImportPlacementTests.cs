@@ -144,7 +144,8 @@ public sealed class ImportPlacementTests : IDisposable
         Assert.Equal("global", result["scope"]!.GetValue<string>());
         Assert.Equal("argument", result["scope_source"]!.GetValue<string>());
         Assert.Equal(2, result["attached_projects"]!.AsArray().Count);
-        Assert.Contains("twice", result["placement_note"]!.GetValue<string>());
+        // Global but synced to no tool (no providers chosen): the projects still need their own copies.
+        Assert.Contains("own copies", result["placement_note"]!.GetValue<string>());
         // An unregistered folder given by path is registered on attach, like set_project_skills.
         var listed = (await Call(rpc, "list_projects", new { }))["projects"]!.AsArray().Select(project => project!["path"]!.GetValue<string>());
         Assert.Contains(listed, path => string.Equals(path, fresh, StringComparison.OrdinalIgnoreCase));
@@ -221,7 +222,7 @@ public sealed class ImportPlacementTests : IDisposable
 
         var bootstrap = BootstrapManager.CreateBootstrapSkillModel(continuousLearning: false);
         var text = bootstrap.InstructionsMarkdown;
-        Assert.Equal("1.10.0", bootstrap.Version);
+        Assert.Equal("1.11.0", bootstrap.Version);
         Assert.Contains("11. **IMPORTS: PLACE THEM IN ONE CALL", text);
         Assert.Contains("`list_projects`", text);
         Assert.Contains("Do not ask first", text);

@@ -11,8 +11,15 @@ public static class McpToolDefinitions
 
     public static JsonArray GetToolsJsonArray() => JsonNode.Parse(CachedToolsArray.ToJsonString())!.AsArray();
 
-    private static readonly Dictionary<string, JsonObject> InputSchemas = CachedToolsArray
-        .OfType<JsonObject>().ToDictionary(tool => tool["name"]!.GetValue<string>(), tool => tool["inputSchema"]!.AsObject());
+    private static readonly Dictionary<string, JsonObject> InputSchemas = WithAliases(CachedToolsArray
+        .OfType<JsonObject>().ToDictionary(tool => tool["name"]!.GetValue<string>(), tool => tool["inputSchema"]!.AsObject()));
+
+    /// <summary>Spellings agents guess for a tool: accepted, but never listed, so they cost no tokens in tools/list.</summary>
+    private static Dictionary<string, JsonObject> WithAliases(Dictionary<string, JsonObject> schemas)
+    {
+        schemas["test_skill_triggers"] = schemas["test_skill_trigger"];
+        return schemas;
+    }
 
     internal static string? ValidateArguments(string name, JsonObject args) =>
         InputSchemas.TryGetValue(name, out var schema) ? ValidateValue(args, schema, "arguments") : $"Unknown tool '{name}'.";
@@ -570,7 +577,7 @@ public static class McpToolDefinitions
               },
               {
                 "name": "test_skill_trigger",
-                "description": "Trigger tester: ranks which skills an agent would most likely load for a sample prompt (lexical match on names, descriptions, when-to-use and tags) and flags ties where several skills compete. Use it after editing descriptions to check that the right skill wins.",
+                "description": "Trigger tester: ranks which skills an agent would most likely load for a sample prompt (lexical match on names, descriptions, when-to-use and tags) with the matched terms that explain each match, and flags ties where several skills compete. Use it for 'test triggers for X' and after editing descriptions.",
                 "inputSchema": {
                   "type": "object",
                   "properties": {
@@ -584,7 +591,7 @@ public static class McpToolDefinitions
               },
               {
                 "name": "list_projects",
-                "description": "Lists project workspaces: each project folder, the skills SkillHub writes into its own .claude/.agents/.gemini/.cursor folders, whether those are kept out of Git, chosen skills that are also synced globally (duplicates), and shared_with (an umbrella and a project in one of its subfolders, whose skills merge there). Call it when you work outside a project folder and the user mentions a project or domain: Project-only skills are not on disk there, but get_skill loads them.",
+                "description": "Lists project workspaces: each project folder, the skills SkillHub writes into its own .claude/.agents/.gemini/.cursor folders, whether those are kept out of Git, chosen skills that are Global (also_global: served from the global folders, never copied into the project), skills an umbrella above already delivers (served_by_umbrella), and shared_with (an umbrella and a project in one of its subfolders, whose skills merge there). Call it when you work outside a project folder and the user mentions a project or domain: Project-only skills are not on disk there, but get_skill loads them.",
                 "inputSchema": { "type": "object", "properties": { "path": { "type": "string", "description": "Optional: the folder you work in. Each project then gets relation: same, contains (your folder is inside it) or inside (it lies below your folder)." } }, "additionalProperties": false }
               },
               {

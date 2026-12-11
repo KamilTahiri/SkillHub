@@ -18,12 +18,16 @@ public sealed record SkillsShEntry(
 /// Searches the public skills.sh directory (the index behind <c>npx skills find</c>). The directory only knows
 /// where each skill lives; SkillHub reads the skill itself from the source repository through <see cref="RepositoryIndexer"/>.
 /// </summary>
-public sealed class SkillsShDirectory(HttpClient http)
+public sealed class SkillsShDirectory(HttpClient http, string? cacheDirectory = null)
 {
     public const string SourceId = "skills.sh";
     /// <summary>The most results the skills.sh search API returns for one query (it has no offset parameter).</summary>
     public const int MaxResults = 200;
-    private static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(15);
+    /// <summary>
+    /// How long a search answer is reused before skills.sh is asked again. Install counts move slowly, so a revisited
+    /// query (or the featured feed after a restart) comes from disk. A stale answer is still served when skills.sh fails.
+    /// </summary>
+    public static readonly TimeSpan Lifetime = TimeSpan.FromHours(6);
     private static readonly string[] PopularSeeds = ["react", "python", "testing", "design", "typescript", "docs", "git", "api"];
     private readonly ConcurrentDictionary<string, (DateTimeOffset At, IReadOnlyList<SkillsShEntry> Entries)> _cache = new(StringComparer.Ordinal);
 
@@ -34,7 +38,61 @@ public sealed class SkillsShDirectory(HttpClient http)
         limit = Math.Clamp(limit, 1, MaxResults);
         var key = q.ToLowerInvariant() + "|" + limit;
         if (_cache.TryGetValue(key, out var cached) && DateTimeOffset.UtcNow - cached.At < Lifetime) return cached.Entries;
+        var saved = ReadDisk(key);
+        if (saved is { } disk)
+        {
+            _cache[key] = disk;
+            if (DateTimeOffset.UtcNow - disk.At < Lifetime) return disk.Entries;
+        }
+        try
+        {
+            var entries = await FetchAsync(q, limit, ct).ConfigureAwait(false);
+            _cache[key] = (DateTimeOffset.UtcNow, entries);
+            if (_cache.Count > 200) foreach (var stale in _cache.Keys.Take(50)) _cache.TryRemove(stale, out _);
+            WriteDisk(key, entries);
+            return entries;
+        }
+        catch (CommunitySourceException) when (saved is { } fallback)
+        {
+            return fallback.Entries; // Offline or limited: an older answer beats an error.
+        }
+    }
 
+    private sealed record DiskEntry(
+        [property: JsonPropertyName("key")] string Key,
+        [property: JsonPropertyName("at")] DateTimeOffset At,
+        [property: JsonPropertyName("entries")] List<SkillsShEntry> Entries);
+
+    private string? DiskPath(string key) => cacheDirectory is null ? null : Path.Combine(cacheDirectory,
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)))[..24].ToLowerInvariant() + ".json");
+
+    private (DateTimeOffset At, IReadOnlyList<SkillsShEntry> Entries)? ReadDisk(string key)
+    {
+        var path = DiskPath(key);
+        if (path is null || !File.Exists(path)) return null;
+        try
+        {
+            var entry = JsonSerializer.Deserialize<DiskEntry>(File.ReadAllText(path));
+            return entry is not null && entry.Key == key ? (entry.At, entry.Entries) : null;
+        }
+        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException) { return null; }
+    }
+
+    private void WriteDisk(string key, IReadOnlyList<SkillsShEntry> entries)
+    {
+        var path = DiskPath(key);
+        if (path is null) return;
+        try
+        {
+            Directory.CreateDirectory(cacheDirectory!);
+            AtomicFileWriter.WriteTextAtomicallyAsync(path, JsonSerializer.Serialize(new DiskEntry(key, DateTimeOffset.UtcNow, entries.ToList())))
+                .GetAwaiter().GetResult();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+    }
+
+    private async Task<IReadOnlyList<SkillsShEntry>> FetchAsync(string q, int limit, CancellationToken ct)
+    {
         HttpResponseMessage response;
         try
         {
@@ -74,8 +132,6 @@ public sealed class SkillsShDirectory(HttpClient http)
                         item.TryGetProperty("installs", out var installs) && installs.TryGetInt64(out var count) ? count : 0));
                 }
             }
-            _cache[key] = (DateTimeOffset.UtcNow, entries);
-            if (_cache.Count > 200) foreach (var stale in _cache.Keys.Take(50)) _cache.TryRemove(stale, out _);
             return entries;
         }
     }

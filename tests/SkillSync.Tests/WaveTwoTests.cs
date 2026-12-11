@@ -36,8 +36,8 @@ public sealed class WaveTwoTests : IDisposable
     {
         var discovery = new ProviderDiscoveryService(_root);
         await using var engine = new SyncEngine(discovery);
-        await engine.CreateSkillAsync(Skill("api-review", "Review the API.", new() { ["scripts/check.py"] = "print('ok')\n" }), "test");
-        await engine.CreateSkillAsync(Skill("release-notes", "Write release notes."), "test");
+        await engine.CreateSkillAsync(Skill("api-review", "Review the API.", new() { ["scripts/check.py"] = "print('ok')\n" }).ProjectOnly(), "test");
+        await engine.CreateSkillAsync(Skill("release-notes", "Write release notes.").ProjectOnly(), "test");
         using var workspaces = new WorkspaceService(engine, discovery);
         var project = Project();
 

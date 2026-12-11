@@ -95,6 +95,9 @@ public sealed class RepositoryIndexer
 
     public string CacheRoot => _cacheRoot;
 
+    /// <summary>Optional GitHub sign-in, applied only to api.github.com requests.</summary>
+    public GitHubCredentials? Credentials { get; init; }
+
     /// <summary>
     /// Resolves the ref and optional in-repository path from the segments that follow <c>tree/</c> or <c>blob/</c>.
     /// Branch names may contain slashes, so the shortest prefix that GitHub recognizes as a ref wins.
@@ -133,6 +136,18 @@ public sealed class RepositoryIndexer
             var refs = ReadRefs(directory);
             refs.TryGetValue(gitRef, out var cached);
             if (cached is not null && DateTimeOffset.UtcNow - cached.CheckedAt < _refLifetime) return cached.Sha;
+
+            // Branch and tag names resolve through Git's own protocol (ls-refs), which does not count against the
+            // GitHub REST quota. Short SHAs and anything ls-refs cannot answer fall back to the REST API below.
+            var (answered, listed) = await TryLsRefsAsync(owner, repo, gitRef, ct).ConfigureAwait(false);
+            if (answered && listed is null)
+                throw new CommunitySourceException("GitHub could not find that branch, tag, or commit.", 404);
+            if (listed is not null)
+            {
+                refs[gitRef] = new RefRecord(listed, cached?.Sha == listed ? cached.ETag : null, DateTimeOffset.UtcNow);
+                await WriteRefsAsync(directory, refs).ConfigureAwait(false);
+                return listed;
+            }
 
             using var request = new HttpRequestMessage(HttpMethod.Get,
                 $"https://api.github.com/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/commits/{Uri.EscapeDataString(gitRef)}");
@@ -518,11 +533,77 @@ public sealed class RepositoryIndexer
         return TryDecode(bytes, out var text) ? text : throw new InvalidDataException("Binary files are excluded from text imports.");
     }
 
+    /// <summary>
+    /// Resolves HEAD, a branch or a tag with Git protocol v2 <c>ls-refs</c> over smart HTTP (the same request
+    /// <c>git ls-remote</c> makes). Returns null when the ref is not a plain name or the server does not answer, so the
+    /// caller falls back to the REST API.
+    /// </summary>
+    private async Task<(bool Answered, string? Sha)> TryLsRefsAsync(string owner, string repo, string gitRef, CancellationToken ct)
+    {
+        if (gitRef.Length == 0 || gitRef.Length > 200 || Regex.IsMatch(gitRef, @"\A[0-9a-fA-F]{4,39}\z") ||
+            !Regex.IsMatch(gitRef, @"\A[A-Za-z0-9._/-]+\z") || gitRef.Contains("..", StringComparison.Ordinal)) return (false, null);
+        string[] wanted = gitRef == "HEAD" || gitRef.StartsWith("refs/", StringComparison.Ordinal) ? [gitRef] : ["refs/heads/" + gitRef, "refs/tags/" + gitRef];
+        var body = new StringBuilder();
+        void Line(string text) => body.Append((text.Length + 5).ToString("x4")).Append(text).Append('\n');
+        Line("command=ls-refs");
+        body.Append("0001");
+        Line("peel");
+        Line("symrefs");
+        foreach (var name in wanted) Line("ref-prefix " + name);
+        body.Append("0000");
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post,
+                $"https://github.com/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}.git/git-upload-pack")
+            {
+                Content = new ByteArrayContent(Encoding.ASCII.GetBytes(body.ToString()))
+            };
+            request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/x-git-upload-pack-request");
+            request.Headers.Accept.ParseAdd("application/x-git-upload-pack-result");
+            request.Headers.TryAddWithoutValidation("Git-Protocol", "version=2");
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(8));
+            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode ||
+                response.Content.Headers.ContentType?.MediaType != "application/x-git-upload-pack-result") return (false, null);
+            var text = await ReadLimitedAsync(response, 256 * 1024, timeout.Token).ConfigureAwait(false);
+            // A well-formed reply ends with a flush packet; only then does "not listed" mean the ref does not exist.
+            return (text.EndsWith("0000", StringComparison.Ordinal), PickLsRef(text, wanted));
+        }
+        catch (Exception error) when (error is HttpRequestException or InvalidDataException or CommunitySourceException ||
+            error is OperationCanceledException && !ct.IsCancellationRequested)
+        {
+            return (false, null);
+        }
+    }
+
+    /// <summary>Reads ls-refs pkt-lines (<c>&lt;oid&gt; &lt;name&gt;[ symref-target:…][ peeled:&lt;oid&gt;]</c>) and returns the commit of the first wanted ref.</summary>
+    internal static string? PickLsRef(string response, IReadOnlyList<string> wanted)
+    {
+        var found = new Dictionary<string, string>(StringComparer.Ordinal);
+        var position = 0;
+        while (position + 4 <= response.Length)
+        {
+            if (!int.TryParse(response.AsSpan(position, 4), System.Globalization.NumberStyles.HexNumber, null, out var length)) return null;
+            if (length < 4) { position += 4; if (length == 0) break; continue; }
+            if (position + length > response.Length) return null;
+            var parts = response.Substring(position + 4, length - 4).TrimEnd('\n').Split(' ');
+            position += length;
+            if (parts.Length < 2 || !Regex.IsMatch(parts[0], @"\A[0-9a-f]{40}\z")) continue;
+            var peeled = parts.Skip(2).FirstOrDefault(part => part.StartsWith("peeled:", StringComparison.Ordinal))?["peeled:".Length..];
+            found[parts[1]] = peeled is not null && Regex.IsMatch(peeled, @"\A[0-9a-f]{40}\z") ? peeled : parts[0];
+        }
+        return wanted.Select(name => found.GetValueOrDefault(name)).FirstOrDefault(sha => sha is not null);
+    }
+
     private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
         try
         {
-            return await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (Credentials is not null) await Credentials.ApplyAsync(request, ct).ConfigureAwait(false);
+            var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            Credentials?.Observe(response);
+            return response;
         }
         catch (HttpRequestException)
         {
@@ -545,7 +626,7 @@ public sealed class RepositoryIndexer
                 long.TryParse(values.FirstOrDefault(), out var seconds)
                 ? " It resets at " + DateTimeOffset.FromUnixTimeSeconds(seconds).ToLocalTime().ToString("HH:mm") + "."
                 : string.Empty;
-            throw new CommunitySourceException("GitHub rate limit reached." + reset + " Cached repositories still work.", 429);
+            throw new CommunitySourceException("GitHub rate limit reached." + reset + " Cached repositories still work. Sign in to GitHub under Settings → Connections to raise the limit from 60 to 5,000 requests an hour.", 429);
         }
         throw response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.UnprocessableEntity
             ? new CommunitySourceException("GitHub could not find that repository, revision, or file.", (int)response.StatusCode)

@@ -122,7 +122,9 @@ public sealed partial class McpJsonRpcHandler
         else if (scope == CanonicalSkillModel.ScopeGlobal && nearOrOver)
             note = $"Imported as Global while the always-loaded budget is '{budget.State}'.";
         else if (scope == CanonicalSkillModel.ScopeGlobal && placement.Projects.Count > 0)
-            note = "The skill is Global and also attached to projects, so tools in those projects see it twice. Use scope 'project' to avoid duplicates.";
+            note = skills.Any(WorkspaceService.ServedGlobally)
+                ? "The skill is Global, so those projects get it from the global folders (no project copy is written). Use scope 'project' to load it only in those projects."
+                : "The skill is Global but synced to no AI tool yet, so the projects got their own copies. Use scope 'project' to keep it out of other chats for good.";
         else if (scope == CanonicalSkillModel.ScopeProject && attached.Count == 0)
             note = "Project-only but not attached to any project yet: attach it with set_project_skills.";
 
