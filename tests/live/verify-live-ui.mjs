@@ -1,6 +1,7 @@
 // Reads and screenshots the REAL SkillHub window through WebView2's remote debugging port. Nothing is saved:
 // the editor is opened and cancelled, and imports are only previewed.
-// Start SkillHub with WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333 first, and relaunch it normally afterwards.
+// Run it through tests/live/run-hidden.mjs, which starts the installed SkillHub on a hidden desktop (ghostrun) with a temp
+// --home and a debugging port and passes the port in SKILLHUB_DEBUG_PORT. Never point it at the user's own SkillHub window.
 //
 //   SKILLHUB_SHOTS=<folder> node tests/live/verify-live-ui.mjs
 import { mkdirSync, writeFileSync } from 'node:fs';
